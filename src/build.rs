@@ -1,5 +1,7 @@
 //! Small helpers for building a scene out of primitive meshes.
 
+use crate::textures::Textures;
+use bevy::math::Affine2;
 use bevy::prelude::*;
 use std::f32::consts::{FRAC_PI_2, PI};
 
@@ -70,6 +72,7 @@ pub struct Builder<'a, 'w, 's> {
     pub materials: &'a mut Assets<StandardMaterial>,
     pub obstacles: Vec<(Vec2, Vec2)>,
     pub ground: Vec<Surface>,
+    pub tex: Textures,
 }
 
 impl<'a, 'w, 's> Builder<'a, 'w, 's> {
@@ -77,6 +80,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
         commands: &'a mut Commands<'w, 's>,
         meshes: &'a mut Assets<Mesh>,
         materials: &'a mut Assets<StandardMaterial>,
+        tex: &Textures,
     ) -> Self {
         Self {
             commands,
@@ -84,6 +88,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             materials,
             obstacles: Vec::new(),
             ground: Vec::new(),
+            tex: tex.clone(),
         }
     }
 
@@ -91,6 +96,25 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
     pub fn mat(&mut self, color: Color, roughness: f32, metallic: f32) -> Handle<StandardMaterial> {
         self.materials.add(StandardMaterial {
             base_color: color,
+            perceptual_roughness: roughness,
+            metallic,
+            ..default()
+        })
+    }
+
+    /// A material with a texture, repeated `tiles` times across each face.
+    pub fn textured(
+        &mut self,
+        color: Color,
+        texture: &Handle<Image>,
+        tiles: Vec2,
+        roughness: f32,
+        metallic: f32,
+    ) -> Handle<StandardMaterial> {
+        self.materials.add(StandardMaterial {
+            base_color: color,
+            base_color_texture: Some(texture.clone()),
+            uv_transform: Affine2::from_scale(tiles),
             perceptual_roughness: roughness,
             metallic,
             ..default()

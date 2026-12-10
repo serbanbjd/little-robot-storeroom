@@ -1,6 +1,7 @@
 //! The storage room: walls, lights and props, all built from primitives.
 
 use crate::build::{Builder, Ground, Obstacles};
+use crate::textures::Textures;
 use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster};
 use bevy::prelude::*;
 use std::f32::consts::FRAC_PI_2;
@@ -58,27 +59,29 @@ fn setup_room(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    tex: Res<Textures>,
 ) {
-    let mut b = Builder::new(&mut commands, &mut meshes, &mut materials);
+    let mut b = Builder::new(&mut commands, &mut meshes, &mut materials, &tex);
+    let t = b.tex.clone();
 
     // ---------- palette ----------
-    let wall = b.mat(Color::srgb(0.80, 0.86, 0.90), 0.9, 0.0);
-    let floor = b.mat(Color::srgb(0.56, 0.63, 0.69), 0.85, 0.0);
+    let wall = b.textured(Color::srgb(0.84, 0.90, 0.94), &t.wall, Vec2::new(4.0, 1.25), 0.9, 0.0);
+    let floor = b.textured(Color::srgb(0.62, 0.70, 0.76), &t.floor, Vec2::new(4.0, 2.7), 0.85, 0.0);
     let trim = b.mat(Color::srgb(0.70, 0.77, 0.82), 0.8, 0.0);
-    let steel = b.mat(Color::srgb(0.72, 0.78, 0.82), 0.45, 0.6);
+    let steel = b.textured(Color::srgb(0.80, 0.86, 0.90), &t.brushed, Vec2::ONE, 0.45, 0.6);
     let chrome = b.mat(Color::srgb(0.85, 0.87, 0.9), 0.18, 1.0);
     let dark = b.mat(Color::srgb(0.06, 0.06, 0.07), 0.5, 0.2);
     let tape = b.mat(Color::srgb(0.86, 0.72, 0.22), 0.7, 0.0);
-    let cardboard = b.mat(Color::srgb(0.93, 0.80, 0.80), 0.9, 0.0);
+    let cardboard = b.textured(Color::srgb(1.0, 0.86, 0.86), &t.cardboard, Vec2::ONE, 0.9, 0.0);
     let box_tape = b.mat(Color::srgb(0.78, 0.64, 0.66), 0.6, 0.0);
-    let wood = b.mat(Color::srgb(0.85, 0.68, 0.40), 0.9, 0.0);
+    let wood = b.textured(Color::srgb(0.98, 0.80, 0.50), &t.wood, Vec2::ONE, 0.9, 0.0);
     let red = b.mat(Color::srgb(0.82, 0.12, 0.10), 0.5, 0.0);
-    let white = b.mat(Color::srgb(0.96, 0.96, 0.96), 0.6, 0.0);
-    let sticky = b.mat(Color::srgb(0.95, 0.90, 0.55), 0.9, 0.0);
+    let white = b.textured(Color::srgb(1.0, 1.0, 1.0), &t.grain, Vec2::ONE, 0.6, 0.0);
+    let sticky = b.textured(Color::srgb(1.0, 0.95, 0.60), &t.grain, Vec2::ONE, 0.9, 0.0);
     let ink = b.mat(Color::srgb(0.25, 0.25, 0.28), 0.9, 0.0);
     let warm_glow = b.glow(Color::srgb(1.0, 0.78, 0.40), 2.5);
     let recess = b.mat(Color::srgb(0.62, 0.68, 0.73), 0.9, 0.0);
-    let locker = b.mat(Color::srgb(0.88, 0.91, 0.93), 0.6, 0.1);
+    let locker = b.textured(Color::srgb(0.95, 0.97, 0.99), &t.brushed, Vec2::ONE, 0.6, 0.1);
     let glass = b.mat(Color::srgb(0.62, 0.72, 0.80), 0.25, 0.1);
     let green = b.mat(Color::srgb(0.20, 0.62, 0.30), 0.6, 0.0);
     let screen = b.mat(Color::srgb(0.03, 0.035, 0.04), 0.15, 0.3);

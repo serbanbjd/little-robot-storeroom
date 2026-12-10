@@ -7,6 +7,7 @@ mod build;
 mod robot;
 mod room2;
 mod scene;
+mod textures;
 
 use bevy::pbr::ScreenSpaceAmbientOcclusion;
 use bevy::post_process::bloom::Bloom;
@@ -29,7 +30,7 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((scene::ScenePlugin, robot::RobotPlugin))
+        .add_plugins((textures::TexturesPlugin, scene::ScenePlugin, robot::RobotPlugin))
         .add_systems(Startup, (setup_camera, setup_ui))
         .add_systems(PreUpdate, autopilot.after(bevy::input::InputSystems))
         .add_systems(Update, (follow_camera, auto_screenshot))

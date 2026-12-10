@@ -36,6 +36,15 @@ the doorway on the right wall to reach the loading bay: drive up the ramp, roll 
 the edge of the platform, or hop onto the crates (the low one first). The camera
 angle is fixed; it pans to whichever room the robot is in.
 
+## Textures
+
+The textures (floor tiles, painted wall panels, cardboard, wood grain, brushed and
+diamond-plate metal) are drawn in code when the game starts, in `src/textures.rs`,
+so there are still no image files. Each one is a light greyscale pattern that a
+material multiplies by its colour, and `uv_transform` makes it repeat across big
+surfaces. To use an image file instead, put it in `assets/` and load it with
+`asset_server.load("my_texture.png")` as the material's `base_color_texture`.
+
 ## Physics
 
 The robot uses a small hand-rolled physics model rather than a physics engine:
@@ -52,6 +61,7 @@ lands.
 - `src/scene.rs`: the first room, props and lighting
 - `src/room2.rs`: the loading bay (ramp, platform, crates)
 - `src/robot.rs`: the robot, driving, jumping, falling, collisions and prop pushing
+- `src/textures.rs`: textures generated at startup
 - `src/build.rs`: helpers for building things from primitives, plus the obstacle and ground-height data
 
 ## Handy environment variables

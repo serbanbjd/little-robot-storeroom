@@ -15,16 +15,17 @@ pub const RAMP_MIN: Vec2 = Vec2::new(12.6, -3.7);
 pub const RAMP_MAX: Vec2 = Vec2::new(17.0, -1.7);
 
 pub fn build(b: &mut Builder) {
-    let wall = b.mat(Color::srgb(0.80, 0.87, 0.86), 0.9, 0.0);
-    let floor = b.mat(Color::srgb(0.55, 0.63, 0.66), 0.85, 0.0);
+    let t = b.tex.clone();
+    let wall = b.textured(Color::srgb(0.84, 0.92, 0.91), &t.wall, Vec2::new(3.5, 1.25), 0.9, 0.0);
+    let floor = b.textured(Color::srgb(0.61, 0.70, 0.73), &t.floor, Vec2::new(3.5, 2.7), 0.85, 0.0);
     let trim = b.mat(Color::srgb(0.69, 0.77, 0.78), 0.8, 0.0);
-    let concrete = b.mat(Color::srgb(0.68, 0.73, 0.77), 0.95, 0.0);
-    let ramp = b.mat(Color::srgb(0.62, 0.68, 0.72), 0.5, 0.5);
+    let concrete = b.textured(Color::srgb(0.76, 0.81, 0.85), &t.floor, Vec2::new(1.4, 1.1), 0.95, 0.0);
+    let ramp = b.textured(Color::srgb(0.70, 0.76, 0.80), &t.plate, Vec2::new(3.0, 3.0), 0.45, 0.6);
     let yellow = b.mat(Color::srgb(0.95, 0.78, 0.15), 0.6, 0.0);
     let dark = b.mat(Color::srgb(0.06, 0.06, 0.07), 0.5, 0.2);
-    let wood = b.mat(Color::srgb(0.85, 0.68, 0.40), 0.9, 0.0);
-    let crate_wood = b.mat(Color::srgb(0.78, 0.58, 0.34), 0.9, 0.0);
-    let cardboard = b.mat(Color::srgb(0.93, 0.80, 0.80), 0.9, 0.0);
+    let wood = b.textured(Color::srgb(0.98, 0.80, 0.50), &t.wood, Vec2::ONE, 0.9, 0.0);
+    let crate_wood = b.textured(Color::srgb(0.90, 0.68, 0.42), &t.wood, Vec2::ONE, 0.9, 0.0);
+    let cardboard = b.textured(Color::srgb(1.0, 0.86, 0.86), &t.cardboard, Vec2::ONE, 0.9, 0.0);
     let box_tape = b.mat(Color::srgb(0.78, 0.64, 0.66), 0.6, 0.0);
     let warm_glow = b.glow(Color::srgb(1.0, 0.82, 0.5), 3.0);
 

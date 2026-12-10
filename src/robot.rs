@@ -2,6 +2,7 @@
 //! home-made physics: gravity, ramps, falling off ledges and jumping.
 
 use crate::build::{Builder, Ground, Obstacles};
+use crate::textures::Textures;
 use crate::scene::{Pushable, FRONT_Z, HALF_D, HALF_W, ROOM2_MAX_X};
 use bevy::prelude::*;
 use std::f32::consts::FRAC_PI_2;
@@ -69,9 +70,11 @@ fn spawn_robot(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
+    tex: Res<Textures>,
 ) {
-    let mut b = Builder::new(&mut commands, &mut meshes, &mut materials);
-    let tan = b.mat(Color::srgb(0.80, 0.63, 0.42), 0.85, 0.0);
+    let mut b = Builder::new(&mut commands, &mut meshes, &mut materials, &tex);
+    let t = b.tex.clone();
+    let tan = b.textured(Color::srgb(0.92, 0.73, 0.50), &t.cardboard, Vec2::ONE, 0.85, 0.0);
     let seam = b.mat(Color::srgb(0.66, 0.50, 0.32), 0.9, 0.0);
     let rubber = b.mat(Color::srgb(0.07, 0.07, 0.08), 0.7, 0.0);
     let eye = b.glow(Color::srgb(1.0, 0.98, 0.92), 8.0);
