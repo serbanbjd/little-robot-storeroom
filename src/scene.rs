@@ -378,27 +378,37 @@ fn setup_room(
     for (x, z, yaw) in [(-3.9, 2.9, 0.6), (-4.7, 1.2, -0.4), (-1.9, 3.4, 2.4)] {
         let g = b.group(None, Transform::from_xyz(x, 0.0, z).with_rotation(Quat::from_rotation_y(yaw)));
         b.commands.entity(g).insert(Pushable { radius: 0.4 });
-        // shaft lying along local X, head at +X
-        b.part(
+        // The screw lies on its side, resting on the rim of its head and the tip of its
+        // shaft. `body` sits at the centre of the head and its local X axis is the screw's
+        // axis (head at x = 0, tip toward -X), tilted so the tip touches the floor.
+        let (head_r, shaft_r, shaft_len): (f32, f32, f32) = (0.25, 0.11, 0.6);
+        let tip = 0.06 + shaft_len;
+        let tilt = ((head_r - shaft_r) / tip).asin();
+        let body = b.group(
             Some(g),
-            Cylinder::new(0.11, 0.6),
+            Transform::from_xyz(0.3, head_r, 0.0).with_rotation(Quat::from_rotation_z(tilt)),
+        );
+        b.part(
+            Some(body),
+            Cylinder::new(shaft_r, shaft_len),
             &chrome,
-            Transform::from_xyz(-0.1, 0.14, 0.0).with_rotation(Quat::from_rotation_z(FRAC_PI_2)),
+            Transform::from_xyz(-0.06 - shaft_len / 2.0, 0.0, 0.0)
+                .with_rotation(Quat::from_rotation_z(FRAC_PI_2)),
         );
         for i in 0..5 {
             b.part(
-                Some(g),
+                Some(body),
                 Torus::new(0.1, 0.135),
                 &chrome,
-                Transform::from_xyz(-0.35 + i as f32 * 0.11, 0.14, 0.0)
+                Transform::from_xyz(-0.58 + i as f32 * 0.11, 0.0, 0.0)
                     .with_rotation(Quat::from_rotation_z(FRAC_PI_2 + 0.15)),
             );
         }
         let head = b.group(
-            Some(g),
-            Transform::from_xyz(0.24, 0.25, 0.0).with_rotation(Quat::from_rotation_z(FRAC_PI_2)),
+            Some(body),
+            Transform::from_rotation(Quat::from_rotation_z(FRAC_PI_2)),
         );
-        b.part(Some(head), Cylinder::new(0.25, 0.12), &chrome, Transform::IDENTITY);
+        b.part(Some(head), Cylinder::new(head_r, 0.12), &chrome, Transform::IDENTITY);
         b.cube(Some(head), Vec3::new(0.32, 0.02, 0.06), Vec3::new(0.0, -0.06, 0.0), &dark);
         b.cube(Some(head), Vec3::new(0.06, 0.02, 0.32), Vec3::new(0.0, -0.06, 0.0), &dark);
     }
