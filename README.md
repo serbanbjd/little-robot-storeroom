@@ -1,11 +1,13 @@
 # Little Robot, Big Storeroom
 
 A small [Bevy](https://bevy.org) 0.20 demo: drive a little cardboard robot around a
-stylised, cut-away storage room. Everything in the scene (walls, shelves, pallets,
-boxes, the control desk, the giant screws, push pins and binder clip) is built from
-primitive meshes in code. There are no external assets.
+stylised, cut-away storage room, then through a doorway into a loading bay with a
+ramp, a raised platform to fall off, and crates to jump onto. Everything in the
+scene is built from primitive meshes in code. There are no external assets.
 
-![Screenshot](docs/screenshot.png)
+![The storeroom](docs/screenshot.png)
+
+![Driving off the platform in the loading bay](docs/room2-fall.png)
 
 ## Run it
 
@@ -25,20 +27,36 @@ On Linux you may need the usual Bevy system packages, e.g. on Ubuntu:
 | Key | Action |
 | --- | --- |
 | W A S D / arrow keys | Drive |
+| Space | Jump |
 | Left Shift | Boost |
 | F | Toggle headlights |
 
-Drive into the screws, push pins and binder clip to shove them around. The camera
-angle is fixed and drifts gently to follow the robot.
+Drive into the screws, push pins and binder clip to shove them around. Head through
+the doorway on the right wall to reach the loading bay: drive up the ramp, roll off
+the edge of the platform, or hop onto the crates (the low one first). The camera
+angle is fixed; it pans to whichever room the robot is in.
+
+## Physics
+
+The robot uses a small hand-rolled physics model rather than a physics engine:
+gravity, a height map of walkable surfaces (floor, ramp, platform, crates), ledges
+taller than a small step act as walls, the body tilts to follow slopes, dips its
+nose while falling, and squashes (with a small bounce on hard landings) when it
+lands.
 
 ## Project layout
 
 - `src/main.rs`: app setup, camera, UI hint, screenshot helper
-- `src/scene.rs`: the room, props and lighting
-- `src/robot.rs`: the robot, driving, collisions and prop pushing
-- `src/build.rs`: helpers for building things from primitives (rounded boxes, arches, pallets)
+- `src/scene.rs`: the first room, props and lighting
+- `src/room2.rs`: the loading bay (ramp, platform, crates)
+- `src/robot.rs`: the robot, driving, jumping, falling, collisions and prop pushing
+- `src/build.rs`: helpers for building things from primitives, plus the obstacle and ground-height data
 
 ## Handy environment variables
 
-- `WAREHOUSE_SCREENSHOT=out.png` renders ~90 frames, saves a screenshot and exits.
-- `WAREHOUSE_AUTOPILOT=1` makes the robot drive by itself for a few seconds.
+- `WAREHOUSE_SCREENSHOT=out.png` renders ~90 frames, saves a screenshot and exits
+  (`WAREHOUSE_SCREENSHOT_FRAME=n` picks the frame).
+- `WAREHOUSE_START=x,z` sets where the robot starts, e.g. `11,-2.7` is at the foot of the ramp.
+- `WAREHOUSE_AUTOPILOT` presses keys on a frame schedule, e.g.
+  `5:+D,90:+S,90:-D,140:+Space` (`=1` runs a short default route).
+  Add `WAREHOUSE_TRACE=1` to log the robot's position every frame.

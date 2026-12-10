@@ -1,6 +1,6 @@
 //! The storage room: walls, lights and props, all built from primitives.
 
-use crate::build::{Builder, Obstacles};
+use crate::build::{Builder, Ground, Obstacles};
 use bevy::light::{CascadeShadowConfigBuilder, NotShadowCaster};
 use bevy::prelude::*;
 use std::f32::consts::FRAC_PI_2;
@@ -10,6 +10,14 @@ pub const HALF_W: f32 = 8.0;
 pub const HALF_D: f32 = 5.0;
 pub const FRONT_Z: f32 = 5.4;
 pub const WALL_H: f32 = 5.0;
+/// Second room: interior x range (it shares room 1's right wall).
+pub const ROOM2_MIN_X: f32 = HALF_W + 0.3;
+pub const ROOM2_MAX_X: f32 = 22.3;
+/// Doorway between the rooms, along z, and its height.
+pub const DOOR_Z: (f32, f32) = (0.5, 2.9);
+pub const DOOR_H: f32 = 2.7;
+/// Camera focus x for each room, and the x where room 2 starts.
+pub const ROOM_CENTERS: [f32; 2] = [0.0, (ROOM2_MIN_X + ROOM2_MAX_X) / 2.0];
 
 /// Something light enough for the robot to shove around.
 #[derive(Component)]
@@ -95,25 +103,21 @@ fn setup_room(
             Vec3::new(0.3, WALL_H, HALF_D + FRONT_Z + 0.3),
             Vec3::new(-HALF_W - 0.15, WALL_H / 2.0, (FRONT_Z - HALF_D) / 2.0 - 0.15),
         ),
-        (
-            Vec3::new(0.3, WALL_H, HALF_D + FRONT_Z + 0.3),
-            Vec3::new(HALF_W + 0.15, WALL_H / 2.0, (FRONT_Z - HALF_D) / 2.0 - 0.15),
-        ),
     ];
     for (size, pos) in walls {
         let e = b.cube(None, size, pos, &wall);
         b.commands.entity(e).insert(NotShadowCaster);
     }
+    // shared wall between the rooms, with a doorway
+    shared_wall(&mut b, &wall, &trim);
     // skirting along the walls
     b.cube(None, Vec3::new(2.0 * HALF_W, 0.12, 0.06), Vec3::new(0.0, 0.06, -HALF_D + 0.03), &trim);
-    for s in [-1.0, 1.0] {
-        b.cube(
-            None,
-            Vec3::new(0.06, 0.12, HALF_D + FRONT_Z),
-            Vec3::new(s * (HALF_W - 0.03), 0.06, (FRONT_Z - HALF_D) / 2.0),
-            &trim,
-        );
-    }
+    b.cube(
+        None,
+        Vec3::new(0.06, 0.12, HALF_D + FRONT_Z),
+        Vec3::new(-HALF_W + 0.03, 0.06, (FRONT_Z - HALF_D) / 2.0),
+        &trim,
+    );
 
     // ---------- floor tape ----------
     let (x0, x1, z0, z1, w) = (-5.6, 5.4, -1.9, 4.7, 0.12);
@@ -306,7 +310,7 @@ fn setup_room(
     b.block(Vec2::new(HALF_W - 0.45, -1.75), Vec2::new(0.45, 1.45));
 
     // first aid box
-    let aid = b.group(None, Transform::from_xyz(HALF_W - 0.12, 2.1, 2.3));
+    let aid = b.group(None, Transform::from_xyz(HALF_W - 0.12, 2.1, 3.9));
     b.cube(Some(aid), Vec3::new(0.24, 0.75, 0.95), Vec3::ZERO, &white);
     b.cube(Some(aid), Vec3::new(0.02, 0.45, 0.13), Vec3::new(-0.125, 0.0, 0.0), &green);
     b.cube(Some(aid), Vec3::new(0.02, 0.13, 0.45), Vec3::new(-0.125, 0.0, 0.0), &green);
@@ -488,6 +492,53 @@ fn setup_room(
         Transform::from_xyz(-0.8, 13.0, 3.5).looking_at(Vec3::new(-0.3, 0.0, 1.8), Vec3::Y),
     ));
 
+    crate::room2::build(&mut b);
+
     let obstacles = Obstacles(std::mem::take(&mut b.obstacles));
+    let ground = Ground(std::mem::take(&mut b.ground));
     commands.insert_resource(obstacles);
+    commands.insert_resource(ground);
+}
+
+/// The wall between room 1 and room 2, split around a framed doorway.
+fn shared_wall(b: &mut Builder, wall: &Handle<StandardMaterial>, trim: &Handle<StandardMaterial>) {
+    let x = HALF_W + 0.15;
+    let (d0, d1) = DOOR_Z;
+    let z_back = -HALF_D - 0.3;
+    let z_front = FRONT_Z + 0.3;
+    for (za, zb) in [(z_back, d0), (d1, z_front)] {
+        let e = b.cube(
+            None,
+            Vec3::new(0.3, WALL_H, zb - za),
+            Vec3::new(x, WALL_H / 2.0, (za + zb) / 2.0),
+            wall,
+        );
+        b.commands.entity(e).insert(NotShadowCaster);
+        b.obstacles.push((Vec2::new(x - 0.25, za), Vec2::new(x + 0.25, zb)));
+    }
+    // wall above the door
+    let e = b.cube(
+        None,
+        Vec3::new(0.3, WALL_H - DOOR_H, d1 - d0),
+        Vec3::new(x, (WALL_H + DOOR_H) / 2.0, (d0 + d1) / 2.0),
+        wall,
+    );
+    b.commands.entity(e).insert(NotShadowCaster);
+    // door frame
+    for z in [d0 - 0.08, d1 + 0.08] {
+        b.cube(None, Vec3::new(0.5, DOOR_H + 0.16, 0.16), Vec3::new(x, (DOOR_H + 0.16) / 2.0, z), trim);
+    }
+    b.cube(
+        None,
+        Vec3::new(0.5, 0.16, d1 - d0 + 0.32),
+        Vec3::new(x, DOOR_H + 0.08, (d0 + d1) / 2.0),
+        trim,
+    );
+    // skirting on both sides of the shared wall
+    for side in [-1.0, 1.0] {
+        let sx = x + side * 0.18;
+        for (za, zb) in [(-HALF_D, d0 - 0.16), (d1 + 0.16, FRONT_Z)] {
+            b.cube(None, Vec3::new(0.06, 0.12, zb - za), Vec3::new(sx, 0.06, (za + zb) / 2.0), trim);
+        }
+    }
 }

@@ -1,7 +1,8 @@
-//! The little cardboard robot the player drives around.
+//! The little cardboard robot the player drives around, with a bit of
+//! home-made physics: gravity, ramps, falling off ledges and jumping.
 
-use crate::build::{Builder, Obstacles};
-use crate::scene::{Pushable, FRONT_Z, HALF_D, HALF_W};
+use crate::build::{Builder, Ground, Obstacles};
+use crate::scene::{Pushable, FRONT_Z, HALF_D, HALF_W, ROOM2_MAX_X};
 use bevy::prelude::*;
 use std::f32::consts::FRAC_PI_2;
 
@@ -9,12 +10,33 @@ const SCALE: f32 = 1.35;
 const RADIUS: f32 = 0.42 * SCALE;
 const MAX_SPEED: f32 = 3.2;
 const ACCEL: f32 = 12.0;
+/// How much steering you keep while in the air.
+const AIR_CONTROL: f32 = 0.6;
 const WHEEL_R: f32 = 0.09;
+const GRAVITY: f32 = 22.0;
+/// Upward speed of a jump; gives a hop of roughly JUMP_V² / 2g ≈ 0.85 m.
+const JUMP_V: f32 = 6.1;
+/// Highest ledge the robot can roll up without jumping.
+const STEP_UP: f32 = 0.22;
+/// Largest drop the wheels stay glued to the ground for (ramps, small steps).
+const SNAP_DOWN: f32 = 0.2;
+/// Grace period after leaving a ledge where a jump still works.
+const COYOTE_TIME: f32 = 0.1;
 
-#[derive(Component)]
+#[derive(Component, Default)]
 pub struct Robot {
     pub velocity: Vec2,
     pub yaw: f32,
+    /// Height of the robot's base above the floor.
+    pub y: f32,
+    pub vy: f32,
+    pub grounded: bool,
+    air_time: f32,
+    /// Body tilt (slope / tumble), applied on top of the yaw.
+    tilt: Quat,
+    /// Landing squash: amplitude and time since landing.
+    squash: f32,
+    since_land: f32,
 }
 
 #[derive(Component)]
@@ -49,16 +71,24 @@ fn spawn_robot(
     let rubber = b.mat(Color::srgb(0.07, 0.07, 0.08), 0.7, 0.0);
     let eye = b.glow(Color::srgb(1.0, 0.98, 0.92), 8.0);
 
+    // `WAREHOUSE_START=x,z` overrides where the robot starts.
+    let start = std::env::var("WAREHOUSE_START")
+        .ok()
+        .and_then(|v| {
+            let mut it = v.split(',').map(|n| n.trim().parse::<f32>().ok());
+            Some(Vec2::new(it.next()??, it.next()??))
+        })
+        .unwrap_or(Vec2::new(-2.4, 1.0));
     let yaw = 0.35;
     let root = b.group(
         None,
-        Transform::from_xyz(-2.4, 0.0, 1.0)
+        Transform::from_xyz(start.x, 0.0, start.y)
             .with_rotation(Quat::from_rotation_y(yaw))
             .with_scale(Vec3::splat(SCALE)),
     );
     b.commands.entity(root).insert(Robot {
-        velocity: Vec2::ZERO,
         yaw,
+        ..default()
     });
 
     // body (local +Z is forward)
@@ -125,6 +155,7 @@ fn drive(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
     obstacles: Res<Obstacles>,
+    ground: Res<Ground>,
     mut q: Query<(&mut Robot, &mut Transform)>,
 ) {
     let dt = time.delta_secs().min(0.05);
@@ -142,33 +173,128 @@ fn drive(
         input.x += 1.0;
     }
     let boost = if keys.pressed(KeyCode::ShiftLeft) { 1.6 } else { 1.0 };
+    let jump = keys.just_pressed(KeyCode::Space);
 
     for (mut robot, mut tf) in &mut q {
+        let r = &mut *robot;
+
+        // --- horizontal ---
         let target = input.normalize_or_zero() * MAX_SPEED * boost;
-        let dv = target - robot.velocity;
-        let step = ACCEL * dt;
-        robot.velocity += if dv.length() > step { dv.normalize() * step } else { dv };
+        let dv = target - r.velocity;
+        let control = if r.grounded { 1.0 } else { AIR_CONTROL };
+        let step = ACCEL * control * dt;
+        r.velocity += if dv.length() > step { dv.normalize() * step } else { dv };
 
-        let mut pos = Vec2::new(tf.translation.x, tf.translation.z) + robot.velocity * dt;
-        pos = resolve(pos, RADIUS, &obstacles);
+        let cur = Vec2::new(tf.translation.x, tf.translation.z);
+        // Raised surfaces too tall to roll onto act like walls.
+        let mut walls = obstacles.0.clone();
+        walls.extend(ground.walls_above(r.y + STEP_UP));
+        let next = resolve(cur + r.velocity * dt, RADIUS, &walls);
 
-        // face the direction of travel
-        if robot.velocity.length() > 0.2 {
-            let want = robot.velocity.x.atan2(robot.velocity.y);
-            let mut diff = want - robot.yaw;
-            diff = (diff + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
-            robot.yaw += diff * (10.0 * dt).min(1.0);
+        // --- vertical ---
+        let g = support_height(&ground, next, r.y);
+        if jump && (r.grounded || r.air_time < COYOTE_TIME) && r.vy <= 0.0 {
+            r.vy = JUMP_V;
+            r.grounded = false;
+            r.air_time = COYOTE_TIME;
         }
-        tf.translation.x = pos.x;
-        tf.translation.z = pos.y;
-        tf.rotation = Quat::from_rotation_y(robot.yaw);
+        if r.grounded {
+            if g >= r.y - SNAP_DOWN {
+                // rolling along the ground, up small steps and along ramps
+                r.y = g;
+            } else {
+                // drove off a ledge
+                r.grounded = false;
+                r.vy = 0.0;
+                r.air_time = 0.0;
+            }
+        }
+        if !r.grounded {
+            r.air_time += dt;
+            r.vy -= GRAVITY * dt;
+            r.y += r.vy * dt;
+            if r.y <= g {
+                let impact = -r.vy;
+                r.y = g;
+                if impact > 7.0 {
+                    // hard landing: a little bounce
+                    r.vy = impact * 0.3;
+                    r.velocity *= 0.7;
+                } else {
+                    r.vy = 0.0;
+                    r.grounded = true;
+                    r.air_time = 0.0;
+                }
+                if impact > 1.5 {
+                    r.squash = (impact / 14.0).min(0.35);
+                    r.since_land = 0.0;
+                    // knock the body around a bit
+                    let right = Quat::from_rotation_y(r.yaw) * Vec3::X;
+                    r.tilt = Quat::from_axis_angle(right, -(impact / 25.0).min(0.35)) * r.tilt;
+                }
+            }
+        }
+
+        // --- facing ---
+        if r.velocity.length() > 0.2 && (r.grounded || input != Vec2::ZERO) {
+            let want = r.velocity.x.atan2(r.velocity.y);
+            let diff = (want - r.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            r.yaw += diff * (10.0 * dt).min(1.0);
+        }
+
+        // --- tilt: follow the slope on the ground, pitch with the fall in the air ---
+        let target_tilt = if r.grounded {
+            let n = ground_normal(&ground, next, r.y);
+            Quat::from_rotation_arc(Vec3::Y, n)
+        } else {
+            let right = Quat::from_rotation_y(r.yaw) * Vec3::X;
+            let pitch = (-r.vy * 0.07).clamp(-0.3, 0.7);
+            Quat::from_axis_angle(right, pitch)
+        };
+        let rate = if r.grounded { 9.0 } else { 4.0 };
+        r.tilt = r.tilt.slerp(target_tilt, (rate * dt).min(1.0));
+        r.since_land += dt;
+
+        tf.translation = Vec3::new(next.x, r.y, next.y);
+        tf.rotation = r.tilt * Quat::from_rotation_y(r.yaw);
     }
 }
 
-/// Keep a circle inside the room and out of every obstacle box.
-fn resolve(mut p: Vec2, r: f32, obstacles: &Obstacles) -> Vec2 {
+/// Height the robot rests on: the highest surface under its centre or near it
+/// (so it tips off a ledge once about half of it hangs over), ignoring anything
+/// too tall to be standing on.
+fn support_height(ground: &Ground, p: Vec2, y: f32) -> f32 {
+    let limit = y + STEP_UP;
+    let mut h = 0.0_f32;
+    let mut consider = |q: Vec2| {
+        let g = ground.height_at_below(q, limit);
+        h = h.max(g);
+    };
+    consider(p);
+    for i in 0..8 {
+        let a = i as f32 * std::f32::consts::TAU / 8.0;
+        consider(p + Vec2::from_angle(a) * RADIUS * 0.45);
+    }
+    h
+}
+
+/// Surface normal under the robot, ignoring cliffs (only slopes tilt it).
+fn ground_normal(ground: &Ground, p: Vec2, y: f32) -> Vec3 {
+    let d = 0.3;
+    let sample = |q: Vec2| {
+        let h = ground.height_at(q);
+        if (h - y).abs() > 0.3 { y } else { h }
+    };
+    let hx = sample(p + Vec2::X * d) - sample(p - Vec2::X * d);
+    let hz = sample(p + Vec2::Y * d) - sample(p - Vec2::Y * d);
+    Vec3::new(-hx / (2.0 * d), 1.0, -hz / (2.0 * d)).normalize()
+}
+
+/// Keep a circle inside the level and out of every obstacle box.
+fn resolve(mut p: Vec2, r: f32, boxes: &[(Vec2, Vec2)]) -> Vec2 {
     for _ in 0..2 {
-        for (min, max) in &obstacles.0 {
+        for (min, max) in boxes {
             let closest = p.clamp(*min, *max);
             let d = p - closest;
             let len = d.length();
@@ -191,7 +317,7 @@ fn resolve(mut p: Vec2, r: f32, obstacles: &Obstacles) -> Vec2 {
                 }
             }
         }
-        p.x = p.x.clamp(-HALF_W + r, HALF_W - r);
+        p.x = p.x.clamp(-HALF_W + r, ROOM2_MAX_X - r);
         p.y = p.y.clamp(-HALF_D + r, FRONT_Z - r);
     }
     p
@@ -204,6 +330,9 @@ fn push_props(
     mut props: Query<(&Pushable, &mut Transform)>,
 ) {
     let (robot, rtf) = *robot;
+    if robot.y > 0.3 {
+        return; // flying over / standing above the props
+    }
     let rp = Vec2::new(rtf.translation.x, rtf.translation.z);
     let dt = time.delta_secs().min(0.05);
     for (prop, mut tf) in &mut props {
@@ -213,7 +342,7 @@ fn push_props(
         if d.length() < min && d.length() > 1e-4 {
             let n = d.normalize();
             let target = rp + n * min;
-            let new = resolve(target, prop.radius, &obstacles);
+            let new = resolve(target, prop.radius, &obstacles.0);
             tf.translation.x = new.x;
             tf.translation.z = new.y;
             // spin a little depending on how hard we hit it
@@ -231,15 +360,24 @@ fn animate_robot(
 ) {
     let speed = robot.velocity.length();
     let dt = time.delta_secs();
+    // wheels spin with ground speed (and keep spinning freely in the air)
     for mut w in &mut wheels {
         w.rotate_local_x(speed * dt / (WHEEL_R * SCALE));
     }
     let t = time.elapsed_secs();
+    let moving = (speed / MAX_SPEED).min(1.0);
+    // landing squash: a damped wobble
+    let s = robot.squash * (-6.0 * robot.since_land).exp() * (22.0 * robot.since_land).cos();
     for mut c in &mut chassis {
-        let bob = (t * 18.0).sin() * 0.012 * (speed / MAX_SPEED).min(1.0) + (t * 2.0).sin() * 0.006;
+        let bob = if robot.grounded {
+            (t * 18.0).sin() * 0.012 * moving + (t * 2.0).sin() * 0.006
+        } else {
+            0.0
+        };
         c.translation.y = bob;
-        // lean back slightly when accelerating
-        c.rotation = Quat::from_rotation_x(-0.04 * (speed / MAX_SPEED).min(1.0));
+        c.scale = Vec3::new(1.0 + s * 0.5, 1.0 - s, 1.0 + s * 0.5);
+        // lean back slightly when driving
+        c.rotation = Quat::from_rotation_x(-0.04 * moving);
     }
 }
 

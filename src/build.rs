@@ -7,11 +7,69 @@ use std::f32::consts::{FRAC_PI_2, PI};
 #[derive(Resource, Default, Clone)]
 pub struct Obstacles(pub Vec<(Vec2, Vec2)>);
 
+/// Walkable surfaces above the floor (y = 0).
+#[derive(Clone, Copy)]
+pub enum Surface {
+    /// A flat top at height `h`.
+    Flat { min: Vec2, max: Vec2, h: f32 },
+    /// A ramp rising linearly along +X from `h0` at `min.x` to `h1` at `max.x`.
+    RampX { min: Vec2, max: Vec2, h0: f32, h1: f32 },
+}
+
+impl Surface {
+    fn height_at(&self, p: Vec2) -> Option<f32> {
+        let (min, max) = match *self {
+            Surface::Flat { min, max, .. } | Surface::RampX { min, max, .. } => (min, max),
+        };
+        if p.x < min.x || p.x > max.x || p.y < min.y || p.y > max.y {
+            return None;
+        }
+        Some(match *self {
+            Surface::Flat { h, .. } => h,
+            Surface::RampX { h0, h1, .. } => h0 + (h1 - h0) * (p.x - min.x) / (max.x - min.x),
+        })
+    }
+}
+
+/// Height map of the level: the floor plus every raised surface.
+#[derive(Resource, Default, Clone)]
+pub struct Ground(pub Vec<Surface>);
+
+impl Ground {
+    /// Ground height under a point on the floor plane (x, z).
+    pub fn height_at(&self, p: Vec2) -> f32 {
+        self.height_at_below(p, f32::INFINITY)
+    }
+
+    /// Highest surface under `p` that is no taller than `limit`.
+    pub fn height_at_below(&self, p: Vec2, limit: f32) -> f32 {
+        self.0
+            .iter()
+            .filter_map(|s| s.height_at(p))
+            .filter(|h| *h <= limit)
+            .fold(0.0, f32::max)
+    }
+
+    /// Footprints (min, max) of the parts of surfaces taller than `limit`:
+    /// those are walls for something standing at `limit - step`.
+    pub fn walls_above(&self, limit: f32) -> impl Iterator<Item = (Vec2, Vec2)> + '_ {
+        self.0.iter().filter_map(move |s| match *s {
+            Surface::Flat { min, max, h } => (h > limit).then_some((min, max)),
+            Surface::RampX { min, max, h0, h1 } => {
+                // the part of the ramp past the x where it gets taller than `limit`
+                let t = ((limit - h0) / (h1 - h0)).clamp(0.0, 1.0);
+                (t < 1.0).then(|| (Vec2::new(min.x + t * (max.x - min.x), min.y), max))
+            }
+        })
+    }
+}
+
 pub struct Builder<'a, 'w, 's> {
     pub commands: &'a mut Commands<'w, 's>,
     pub meshes: &'a mut Assets<Mesh>,
     pub materials: &'a mut Assets<StandardMaterial>,
     pub obstacles: Vec<(Vec2, Vec2)>,
+    pub ground: Vec<Surface>,
 }
 
 impl<'a, 'w, 's> Builder<'a, 'w, 's> {
@@ -25,6 +83,7 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
             meshes,
             materials,
             obstacles: Vec::new(),
+            ground: Vec::new(),
         }
     }
 
@@ -201,7 +260,12 @@ impl<'a, 'w, 's> Builder<'a, 'w, 's> {
 
     /// A wooden pallet of given footprint, top at y = 0.18.
     pub fn pallet(&mut self, center: Vec2, size: Vec2, wood: &Handle<StandardMaterial>) -> Entity {
-        let g = self.group(None, Transform::from_xyz(center.x, 0.0, center.y));
+        self.pallet_at(center.extend(0.0), size, wood)
+    }
+
+    /// A pallet standing at height `pos.z` (pos is x, z, base height).
+    pub fn pallet_at(&mut self, pos: Vec3, size: Vec2, wood: &Handle<StandardMaterial>) -> Entity {
+        let g = self.group(None, Transform::from_xyz(pos.x, pos.z, pos.y));
         // blocks
         for ix in [-1.0, 0.0, 1.0] {
             for iz in [-1.0, 0.0, 1.0] {

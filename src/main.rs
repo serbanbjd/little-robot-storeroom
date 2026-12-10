@@ -5,6 +5,7 @@
 
 mod build;
 mod robot;
+mod room2;
 mod scene;
 
 use bevy::pbr::ScreenSpaceAmbientOcclusion;
@@ -58,7 +59,7 @@ fn setup_camera(mut commands: Commands) {
 
 fn setup_ui(mut commands: Commands) {
     commands.spawn((
-        Text::new("WASD / arrows: drive   Shift: boost   F: headlights"),
+        Text::new("WASD / arrows: drive   Space: jump   Shift: boost   F: headlights"),
         TextFont {
             font_size: FontSize::Px(18.0),
             ..default()
@@ -73,20 +74,30 @@ fn setup_ui(mut commands: Commands) {
     ));
 }
 
-/// The camera angle is fixed; it only drifts a little toward the robot.
+/// The camera angle is fixed. It pans to whichever room the robot is in and
+/// drifts a little toward the robot.
 fn follow_camera(
     time: Res<Time>,
     robot: Single<&Transform, (With<Robot>, Without<MainCamera>)>,
     mut cam: Single<&mut Transform, With<MainCamera>>,
+    mut snapped: Local<bool>,
 ) {
     let r = robot.translation;
-    let focus = CAM_FOCUS + Vec3::new(r.x * 0.2, 0.0, r.z * 0.12);
+    let room_x = if r.x > scene::HALF_W + 0.15 {
+        scene::ROOM_CENTERS[1]
+    } else {
+        scene::ROOM_CENTERS[0]
+    };
+    let focus = CAM_FOCUS
+        + Vec3::new(room_x + (r.x - room_x) * 0.2, r.y * 0.3, r.z * 0.12);
     let target = focus + CAM_OFFSET;
-    let k = (2.5 * time.delta_secs()).min(1.0);
+    let k = if *snapped { (2.5 * time.delta_secs()).min(1.0) } else { 1.0 };
+    *snapped = true;
     cam.translation = cam.translation.lerp(target, k);
 }
 
-/// `WAREHOUSE_SCREENSHOT=out.png cargo run` renders a few frames, saves one, and quits.
+/// `WAREHOUSE_SCREENSHOT=out.png cargo run` renders some frames, saves one, and quits.
+/// `WAREHOUSE_SCREENSHOT_FRAME=n` picks which frame (default 90).
 fn auto_screenshot(
     mut commands: Commands,
     mut frame: Local<u32>,
@@ -95,27 +106,62 @@ fn auto_screenshot(
     let Ok(path) = std::env::var("WAREHOUSE_SCREENSHOT") else {
         return;
     };
+    let at: u32 = std::env::var("WAREHOUSE_SCREENSHOT_FRAME")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(90);
     *frame += 1;
-    if *frame == 90 {
+    if *frame == at {
         commands
             .spawn(Screenshot::primary_window())
             .observe(save_to_disk(path));
     }
-    if *frame == 150 {
+    if *frame == at + 60 {
         exit.write(AppExit::Success);
     }
 }
 
-/// `WAREHOUSE_AUTOPILOT=1` holds down some keys so the robot drives by itself (handy for testing).
-fn autopilot(mut keys: ResMut<ButtonInput<KeyCode>>, mut frame: Local<u32>) {
-    if std::env::var("WAREHOUSE_AUTOPILOT").is_err() {
+/// `WAREHOUSE_AUTOPILOT` presses keys on a frame schedule so the robot drives by
+/// itself (handy for testing). Format: `frame:+Key,frame:-Key,...`, e.g.
+/// `10:+D,50:+W,80:-D,90:+Space`. Keys: W A S D Space Shift.
+/// `WAREHOUSE_AUTOPILOT=1` runs a short default route.
+fn autopilot(
+    mut keys: ResMut<ButtonInput<KeyCode>>,
+    mut frame: Local<u32>,
+    robot: Query<(&Robot, &Transform)>,
+) {
+    let Ok(script) = std::env::var("WAREHOUSE_AUTOPILOT") else {
         return;
-    }
+    };
+    let script = if script == "1" { "10:+D,50:+W,80:-D".to_string() } else { script };
     *frame += 1;
-    match *frame {
-        10 => keys.press(KeyCode::KeyD),
-        50 => keys.press(KeyCode::KeyW),
-        80 => keys.release(KeyCode::KeyD),
-        _ => {}
+    for step in script.split(',') {
+        let Some((f, action)) = step.split_once(':') else { continue };
+        if f.trim().parse::<u32>().ok() != Some(*frame) {
+            continue;
+        }
+        let (press, name) = action.split_at(1);
+        let key = match name {
+            "W" => KeyCode::KeyW,
+            "A" => KeyCode::KeyA,
+            "S" => KeyCode::KeyS,
+            "D" => KeyCode::KeyD,
+            "Space" => KeyCode::Space,
+            "Shift" => KeyCode::ShiftLeft,
+            _ => continue,
+        };
+        if press == "+" {
+            keys.press(key);
+        } else {
+            keys.release(key);
+        }
+    }
+    if std::env::var("WAREHOUSE_TRACE").is_ok() {
+        for (r, tf) in &robot {
+            info!(
+                "frame {:4} pos ({:6.2}, {:5.2}, {:6.2}) vy {:6.2} grounded {}",
+                *frame, tf.translation.x, tf.translation.y, tf.translation.z, r.vy, r.grounded
+            );
+        }
     }
 }
