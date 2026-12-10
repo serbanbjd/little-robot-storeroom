@@ -4,6 +4,7 @@
 //! from primitive meshes.
 
 mod build;
+mod delivery;
 mod robot;
 mod room2;
 mod scene;
@@ -30,7 +31,7 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((textures::TexturesPlugin, scene::ScenePlugin, robot::RobotPlugin))
+        .add_plugins((textures::TexturesPlugin, scene::ScenePlugin, robot::RobotPlugin, delivery::DeliveryPlugin))
         .add_systems(Startup, (setup_camera, setup_ui))
         .add_systems(PreUpdate, autopilot.after(bevy::input::InputSystems))
         .add_systems(Update, (follow_camera, auto_screenshot))
@@ -60,7 +61,7 @@ fn setup_camera(mut commands: Commands) {
 
 fn setup_ui(mut commands: Commands) {
     commands.spawn((
-        Text::new("WASD / arrows: drive   Space: jump   Shift: boost   F: headlights"),
+        Text::new("WASD / arrows: drive   Space: jump   Shift: boost   F: headlights   R: restart"),
         TextFont {
             font_size: FontSize::Px(18.0),
             ..default()
@@ -124,7 +125,7 @@ fn auto_screenshot(
 
 /// `WAREHOUSE_AUTOPILOT` presses keys on a frame schedule so the robot drives by
 /// itself (handy for testing). Format: `frame:+Key,frame:-Key,...`, e.g.
-/// `10:+D,50:+W,80:-D,90:+Space`. Keys: W A S D Space Shift.
+/// `10:+D,50:+W,80:-D,90:+Space`. Keys: W A S D Space Shift R.
 /// `WAREHOUSE_AUTOPILOT=1` runs a short default route.
 fn autopilot(
     mut keys: ResMut<ButtonInput<KeyCode>>,
@@ -149,6 +150,7 @@ fn autopilot(
             "D" => KeyCode::KeyD,
             "Space" => KeyCode::Space,
             "Shift" => KeyCode::ShiftLeft,
+            "R" => KeyCode::KeyR,
             _ => continue,
         };
         if press == "+" {

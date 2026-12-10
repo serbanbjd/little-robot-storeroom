@@ -9,6 +9,16 @@ scene is built from primitive meshes in code. There are no external assets.
 
 ![Driving off the platform in the loading bay](docs/room2-fall.png)
 
+## The game: Delivery Run 1
+
+Grab the parcel from the glowing pad in the storeroom, carry it through the doorway
+and up the ramp, and drop it on the pad on the loading-bay platform. The clock starts
+when you first move and you have 35 seconds. Finish in under 12 s for three stars
+(18 s for two). Press R at any time to start over; your best time is kept while the
+game is open.
+
+![A delivered parcel](docs/delivered.png)
+
 ## Run it
 
 You need Rust 1.97.1 or newer (`rustup update stable`).
@@ -30,6 +40,7 @@ On Linux you may need the usual Bevy system packages, e.g. on Ubuntu:
 | Space | Jump |
 | Left Shift | Boost |
 | F | Toggle headlights |
+| R | Restart the run |
 
 Drive into the screws, push pins and binder clip to shove them around. Head through
 the doorway on the right wall to reach the loading bay: drive up the ramp, roll off
@@ -60,6 +71,7 @@ lands.
 - `src/main.rs`: app setup, camera, UI hint, screenshot helper
 - `src/scene.rs`: the first room, props and lighting
 - `src/room2.rs`: the loading bay (ramp, platform, crates)
+- `src/delivery.rs`: the delivery run (parcel, pads, clock, HUD, win and restart)
 - `src/robot.rs`: the robot, driving, jumping, falling, collisions and prop pushing
 - `src/textures.rs`: textures generated at startup
 - `src/build.rs`: helpers for building things from primitives, plus the obstacle and ground-height data
@@ -72,3 +84,4 @@ lands.
 - `WAREHOUSE_AUTOPILOT` presses keys on a frame schedule, e.g.
   `5:+D,90:+S,90:-D,140:+Space` (`=1` runs a short default route).
   Add `WAREHOUSE_TRACE=1` to log the robot's position every frame.
+- `WAREHOUSE_TIME_LIMIT=n` changes the delivery time limit (seconds).

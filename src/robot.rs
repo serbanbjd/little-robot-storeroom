@@ -7,7 +7,7 @@ use crate::scene::{Pushable, FRONT_Z, HALF_D, HALF_W, ROOM2_MAX_X};
 use bevy::prelude::*;
 use std::f32::consts::FRAC_PI_2;
 
-const SCALE: f32 = 1.35;
+pub const SCALE: f32 = 1.35;
 const RADIUS: f32 = 0.42 * SCALE;
 const MAX_SPEED: f32 = 3.2;
 const ACCEL: f32 = 12.0;
@@ -45,11 +45,34 @@ pub struct Robot {
     pivot: Vec3,
 }
 
+/// Where the robot starts (x, z) and which way it faces; used again on restart.
+#[derive(Resource, Clone, Copy)]
+pub struct StartPos {
+    pub pos: Vec2,
+    pub yaw: f32,
+}
+
+/// When true the robot ignores the driving keys (e.g. after a run ends).
+#[derive(Resource, Default)]
+pub struct InputLock(pub bool);
+
+impl Robot {
+    /// Put the robot back at the start, at rest.
+    pub fn reset(&mut self, tf: &mut Transform, start: StartPos) {
+        *self = Robot {
+            yaw: start.yaw,
+            ..default()
+        };
+        tf.translation = Vec3::new(start.pos.x, 0.0, start.pos.y);
+        tf.rotation = Quat::from_rotation_y(start.yaw);
+    }
+}
+
 #[derive(Component)]
 struct Wheel;
 
 #[derive(Component)]
-struct Chassis;
+pub struct Chassis;
 
 #[derive(Component)]
 struct Headlight;
@@ -58,7 +81,8 @@ pub struct RobotPlugin;
 
 impl Plugin for RobotPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_robot)
+        app.init_resource::<InputLock>()
+            .add_systems(Startup, spawn_robot)
             .add_systems(
                 Update,
                 (drive, (push_props, animate_robot, toggle_headlights)).chain(),
@@ -88,6 +112,7 @@ fn spawn_robot(
         })
         .unwrap_or(Vec2::new(-2.4, 1.0));
     let yaw = 0.35;
+    b.commands.insert_resource(StartPos { pos: start, yaw });
     let root = b.group(
         None,
         Transform::from_xyz(start.x, 0.0, start.y)
@@ -159,9 +184,10 @@ fn spawn_robot(
     }
 }
 
-fn drive(
+pub fn drive(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    lock: Res<InputLock>,
     obstacles: Res<Obstacles>,
     ground: Res<Ground>,
     mut q: Query<(&mut Robot, &mut Transform)>,
@@ -181,7 +207,11 @@ fn drive(
         input.x += 1.0;
     }
     let boost = if keys.pressed(KeyCode::ShiftLeft) { 1.6 } else { 1.0 };
-    let jump = keys.just_pressed(KeyCode::Space);
+    let mut jump = keys.just_pressed(KeyCode::Space);
+    if lock.0 {
+        input = Vec2::ZERO;
+        jump = false;
+    }
 
     for (mut robot, mut tf) in &mut q {
         let r = &mut *robot;
