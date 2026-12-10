@@ -40,7 +40,9 @@ angle is fixed; it pans to whichever room the robot is in.
 
 The robot uses a small hand-rolled physics model rather than a physics engine:
 gravity, a height map of walkable surfaces (floor, ramp, platform, crates), ledges
-taller than a small step act as walls, the body tilts to follow slopes, dips its
+taller than a small step act as walls, the body tilts to follow slopes, leans over
+an edge in proportion to how much of it is unsupported (pivoting on the supported
+wheels) and tips off once its centre passes the edge, dips its
 nose while falling, and squashes (with a small bounce on hard landings) when it
 lands.
 

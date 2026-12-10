@@ -37,6 +37,11 @@ pub struct Robot {
     /// Landing squash: amplitude and time since landing.
     squash: f32,
     since_land: f32,
+    /// When hanging over an edge: the axis it tips about, how far, and the
+    /// pivot point (the supporting edge) relative to the robot's base.
+    edge_axis: Vec3,
+    edge_angle: f32,
+    pivot: Vec3,
 }
 
 #[derive(Component)]
@@ -243,26 +248,46 @@ fn drive(
             r.yaw += diff * (10.0 * dt).min(1.0);
         }
 
-        // --- tilt: follow the slope on the ground, pitch with the fall in the air ---
+        // --- tilt ---
+        // On the ground: follow the slope, and lean toward any side that hangs
+        // over an edge, more the less of the robot is supported. In the air:
+        // keep tipping the way it was leaning and pitch with the fall.
+        let target_pivot;
         let target_tilt = if r.grounded {
             let n = ground_normal(&ground, next, r.y);
-            Quat::from_rotation_arc(Vec3::Y, n)
+            let (axis, angle, pivot) = edge_tilt(&ground, next, r.y, r.yaw);
+            r.edge_axis = axis;
+            r.edge_angle = angle;
+            target_pivot = pivot;
+            Quat::from_axis_angle(axis, angle) * Quat::from_rotation_arc(Vec3::Y, n)
         } else {
+            target_pivot = Vec3::ZERO;
             let right = Quat::from_rotation_y(r.yaw) * Vec3::X;
             let pitch = (-r.vy * 0.07).clamp(-0.3, 0.7);
-            Quat::from_axis_angle(right, pitch)
+            let tumble = if r.edge_angle > 0.0 {
+                (r.edge_angle + r.air_time * 2.5).min(1.2)
+            } else {
+                0.0
+            };
+            Quat::from_axis_angle(r.edge_axis, tumble) * Quat::from_axis_angle(right, pitch)
         };
         let rate = if r.grounded { 9.0 } else { 4.0 };
-        r.tilt = r.tilt.slerp(target_tilt, (rate * dt).min(1.0));
+        let k = (rate * dt).min(1.0);
+        r.tilt = r.tilt.slerp(target_tilt, k);
+        r.pivot = r.pivot.lerp(target_pivot, k);
         r.since_land += dt;
 
-        tf.translation = Vec3::new(next.x, r.y, next.y);
+        // Rotate about the supporting edge rather than the centre, so the
+        // supported wheels stay on the ground while the others dip.
+        let lift = (r.pivot - r.tilt * r.pivot).y;
+        tf.translation = Vec3::new(next.x, r.y + lift.max(0.0), next.y);
         tf.rotation = r.tilt * Quat::from_rotation_y(r.yaw);
     }
 }
 
 /// Height the robot rests on: the highest surface under its centre or near it
-/// (so it tips off a ledge once about half of it hangs over), ignoring anything
+/// (so it tips off a ledge once about half of it hangs over, i.e. its
+/// centre of mass is past the edge), ignoring anything
 /// too tall to be standing on.
 fn support_height(ground: &Ground, p: Vec2, y: f32) -> f32 {
     let limit = y + STEP_UP;
@@ -274,9 +299,51 @@ fn support_height(ground: &Ground, p: Vec2, y: f32) -> f32 {
     consider(p);
     for i in 0..8 {
         let a = i as f32 * std::f32::consts::TAU / 8.0;
-        consider(p + Vec2::from_angle(a) * RADIUS * 0.45);
+        consider(p + Vec2::from_angle(a) * RADIUS * 0.15);
     }
     h
+}
+
+/// How much of the robot's footprint hangs over a drop. Returns the axis to tip
+/// about, the tip angle (bigger the more is unsupported, never past touching
+/// the lower ground), and the pivot: the supporting edge, relative to the base.
+fn edge_tilt(ground: &Ground, p: Vec2, y: f32, yaw: f32) -> (Vec3, f32, Vec3) {
+    const HALF: Vec2 = Vec2::new(0.45, 0.4); // footprint half-size (local x, z)
+    const N: i32 = 6;
+    let rot = Quat::from_rotation_y(yaw);
+    let mut unsupported = 0;
+    let mut dir = Vec3::ZERO;
+    let mut lowest = y;
+    for ix in 0..N {
+        for iz in 0..N {
+            let local = Vec3::new(
+                -HALF.x + 2.0 * HALF.x * ix as f32 / (N - 1) as f32,
+                0.0,
+                -HALF.y + 2.0 * HALF.y * iz as f32 / (N - 1) as f32,
+            );
+            let w = rot * local;
+            let h = ground.height_at_below(p + Vec2::new(w.x, w.z), y + STEP_UP);
+            if h < y - SNAP_DOWN {
+                unsupported += 1;
+                dir += w;
+                lowest = lowest.min(h);
+            }
+        }
+    }
+    let d = Vec3::new(dir.x, 0.0, dir.z).normalize_or_zero();
+    if unsupported == 0 || d == Vec3::ZERO {
+        return (Vec3::X, 0.0, Vec3::ZERO);
+    }
+    let f = unsupported as f32 / (N * N) as f32;
+    // how far the footprint reaches along `d`
+    let local_d = rot.inverse() * d;
+    let extent = local_d.x.abs() * HALF.x + local_d.z.abs() * HALF.y;
+    // the supporting edge sits roughly where the unsupported part begins
+    let e = extent * (1.0 - 2.0 * f).max(0.0);
+    let reach = (extent - e).max(0.05);
+    let touch = (y - lowest).atan2(reach);
+    let angle = (f * 1.2).min(touch).min(0.9);
+    (Vec3::Y.cross(d).normalize(), angle, d * e)
 }
 
 /// Surface normal under the robot, ignoring cliffs (only slopes tilt it).
