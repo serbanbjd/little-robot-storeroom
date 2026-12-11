@@ -44,7 +44,7 @@ impl Plugin for ScenePlugin {
                 ..default()
             })
             .add_systems(Startup, setup_room)
-            .add_systems(Update, (tick_clock, crate::outdoor::ghost_trees));
+            .add_systems(Update, (tick_clock, crate::outdoor::ghost_trees, crate::outdoor::pond_ripples.after(crate::robot::drive)));
     }
 }
 

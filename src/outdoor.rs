@@ -433,10 +433,128 @@ pub fn ghost_trees(
         let (dx, dz) = (tf.translation.x - r.x, tf.translation.z - r.z);
         // the camera looks down from the +z side, so only trees a little way
         // in front of the robot (towards the camera) can cover it
-        let blocking = r.x > EXIT_X - 3.0 && dz > 0.8 && dz < 11.0 && dx.abs() < 1.6 + 0.16 * dz;
+        // ...and so can trees right in front of the lens, which fill the screen
+        let covering = dz > 0.8 && dz < 11.0 && dx.abs() < 1.6 + 0.16 * dz;
+        let looming = dz >= 11.0 && dz < 19.0 && dx.abs() < 6.5;
+        let blocking = r.x > EXIT_X - 3.0 && (covering || looming);
         let want = if blocking { &mats.ghost } else { &mats.solid };
         if mat.0 != *want {
             mat.0 = want.clone();
+        }
+    }
+}
+
+/// Height of the pond's surface.
+const WATER_Y: f32 = POND_LEVEL - 0.19;
+
+/// A ring spreading over the pond, or a droplet thrown up by a splash.
+#[derive(Component)]
+pub struct Ripple {
+    age: f32,
+    life: f32,
+    /// Ring radius at birth and at the end of its life.
+    radius: (f32, f32),
+    /// Droplets only: current velocity.
+    velocity: Option<Vec3>,
+    material: Handle<StandardMaterial>,
+}
+
+#[derive(Resource)]
+pub struct RippleMeshes {
+    ring: Handle<Mesh>,
+    drop: Handle<Mesh>,
+}
+
+fn in_pond(p: Vec2, y: f32) -> bool {
+    p.distance(POND) < POND_R && terrain().height(p) < WATER_Y - 0.03 && y < WATER_Y + 0.05
+}
+
+/// Rings spread out from the robot while it is in the pond: a steady trail
+/// when it drives, a slow pulse when it sits still, and a splash on the way in.
+pub fn pond_ripples(
+    time: Res<Time>,
+    mut commands: Commands,
+    meshes: Option<Res<RippleMeshes>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    robot: Single<(&crate::robot::Robot, &Transform), Without<Ripple>>,
+    mut ripples: Query<(Entity, &mut Ripple, &mut Transform)>,
+    mut was_in: Local<bool>,
+    mut until_next: Local<f32>,
+) {
+    let Some(meshes) = meshes else { return };
+    let dt = time.delta_secs().min(0.05);
+    let (robot, rtf) = *robot;
+    let p = Vec2::new(rtf.translation.x, rtf.translation.z);
+    let speed = robot.velocity.length();
+    let wet = in_pond(p, robot.y);
+
+    let mut spawn = |commands: &mut Commands, at: Vec2, radius: (f32, f32), life: f32, velocity: Option<Vec3>| {
+        let material = materials.add(StandardMaterial {
+            base_color: Color::srgba(0.93, 0.98, 1.0, 0.6),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            // drawn after the water, which is see-through too
+            depth_bias: 200.0,
+            ..default()
+        });
+        let mesh = if velocity.is_some() { meshes.drop.clone() } else { meshes.ring.clone() };
+        commands.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(material.clone()),
+            Transform::from_xyz(at.x, WATER_Y + 0.012, at.y).with_scale(Vec3::new(radius.0, 1.0, radius.0)),
+            NotShadowCaster,
+            Ripple { age: 0.0, life, radius, velocity, material },
+        ));
+    };
+
+    if wet {
+        if !*was_in {
+            // splash: two quick rings and a spray of droplets
+            spawn(&mut commands, p, (0.8, 3.2), 1.3, None);
+            spawn(&mut commands, p, (0.6, 4.6), 2.0, None);
+            let hit = speed.max(1.5);
+            for i in 0..14 {
+                let a = i as f32 / 14.0 * TAU + p.x;
+                let out = Vec2::from_angle(a) * (0.9 + 0.5 * hash(i, 7));
+                let v = Vec3::new(out.x * 1.2, 2.6 + 1.4 * hash(i, 3), out.y * 1.2) * (hit / 3.5).min(1.2)
+                    + Vec3::new(robot.velocity.x, 0.0, robot.velocity.y) * 0.5;
+                spawn(&mut commands, p + out * 0.5, (1.0, 1.0), 1.5, Some(v));
+            }
+            *until_next = 0.2;
+        }
+        *until_next -= dt;
+        if *until_next <= 0.0 {
+            if speed > 0.4 {
+                spawn(&mut commands, p, (0.65, 2.0 + 0.25 * speed), 1.6, None);
+                *until_next = 0.24;
+            } else {
+                spawn(&mut commands, p, (0.65, 1.8), 2.2, None);
+                *until_next = 1.1;
+            }
+        }
+    }
+    *was_in = wet;
+
+    for (e, mut r, mut tf) in &mut ripples {
+        r.age += dt;
+        let t = r.age / r.life;
+        let landed = r.velocity.is_some() && tf.translation.y < WATER_Y;
+        if t >= 1.0 || landed {
+            commands.entity(e).despawn();
+            materials.remove(&r.material);
+            continue;
+        }
+        if let Some(v) = r.velocity.as_mut() {
+            v.y -= 12.0 * dt;
+            tf.translation += *v * dt;
+        } else {
+            // spread fast at first, then slow down
+            let grow = 1.0 - (1.0 - t) * (1.0 - t);
+            let radius = r.radius.0 + (r.radius.1 - r.radius.0) * grow;
+            tf.scale = Vec3::new(radius, 1.0, radius);
+            if let Some(mut m) = materials.get_mut(&r.material) {
+                m.base_color.set_alpha(0.6 * (1.0 - t));
+            }
         }
     }
 }
@@ -467,9 +585,14 @@ pub fn build(b: &mut Builder) {
         None,
         Cylinder::new(POND_R, 0.02),
         &water,
-        Transform::from_xyz(POND.x, POND_LEVEL - 0.2, POND.y),
+        Transform::from_xyz(POND.x, WATER_Y - 0.01, POND.y),
     );
     b.commands.entity(e).insert(NotShadowCaster);
+
+    // ripples: a thin flat ring of radius 1 (scaled as it spreads) and a droplet
+    let ring = b.meshes.add(Mesh::from(Torus::new(0.955, 1.0)).scaled_by(Vec3::new(1.0, 0.15, 1.0)));
+    let drop = b.meshes.add(Sphere::new(0.085).mesh().ico(1).expect("valid icosphere"));
+    b.commands.insert_resource(RippleMeshes { ring, drop });
 
     // One material for all the vertex-coloured props.
     let paint = b.mat(Color::WHITE, 0.9, 0.0);
