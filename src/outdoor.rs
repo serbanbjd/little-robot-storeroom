@@ -409,27 +409,34 @@ fn in_yard(p: Vec2, margin: f32) -> bool {
     p.x > YARD_MIN.x + margin && p.x < YARD_MAX.x - margin && p.y > YARD_MIN.y + margin && p.y < YARD_MAX.y - margin
 }
 
-/// A tree, and the size it normally stands at.
+/// A tree that can turn see-through when it hides the robot.
 #[derive(Component)]
-pub struct Tree {
-    scale: Vec3,
+pub struct Tree;
+
+/// The solid and the see-through material shared by every tree.
+#[derive(Resource)]
+pub struct TreeMats {
+    solid: Handle<StandardMaterial>,
+    ghost: Handle<StandardMaterial>,
 }
 
-/// Trees standing between the camera and the robot duck down out of the way,
-/// then grow back once the robot has moved on.
-pub fn duck_trees(
-    time: Res<Time>,
-    robot: Single<&Transform, (With<crate::robot::Robot>, Without<Tree>)>,
-    mut trees: Query<(&Tree, &mut Transform)>,
+/// Trees standing between the camera and the robot turn see-through, and
+/// solid again once the robot has moved on. They never change size or shape.
+pub fn ghost_trees(
+    mats: Option<Res<TreeMats>>,
+    robot: Single<&Transform, With<crate::robot::Robot>>,
+    mut trees: Query<(&Transform, &mut MeshMaterial3d<StandardMaterial>), With<Tree>>,
 ) {
+    let Some(mats) = mats else { return };
     let r = robot.translation;
-    let k = (6.0 * time.delta_secs()).min(1.0);
-    for (tree, mut tf) in &mut trees {
+    for (tf, mut mat) in &mut trees {
         let (dx, dz) = (tf.translation.x - r.x, tf.translation.z - r.z);
-        let blocking = r.x > EXIT_X - 3.0 && dz > 0.6 && dz < 17.0 && dx.abs() < 2.2 + 0.22 * dz;
-        let target = if blocking { tree.scale * Vec3::new(0.45, 0.16, 0.45) } else { tree.scale };
-        if tf.scale.distance_squared(target) > 1e-6 {
-            tf.scale = tf.scale.lerp(target, k);
+        // the camera looks down from the +z side, so only trees a little way
+        // in front of the robot (towards the camera) can cover it
+        let blocking = r.x > EXIT_X - 3.0 && dz > 0.8 && dz < 11.0 && dx.abs() < 1.6 + 0.16 * dz;
+        let want = if blocking { &mats.ghost } else { &mats.solid };
+        if mat.0 != *want {
+            mat.0 = want.clone();
         }
     }
 }
@@ -466,6 +473,16 @@ pub fn build(b: &mut Builder) {
 
     // One material for all the vertex-coloured props.
     let paint = b.mat(Color::WHITE, 0.9, 0.0);
+    let ghost = b.materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.22),
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: 0.9,
+        ..default()
+    });
+    b.commands.insert_resource(TreeMats {
+        solid: paint.clone(),
+        ghost,
+    });
     let rock_mat = b.mat(Color::srgb(0.66, 0.68, 0.70), 0.95, 0.0);
     let rock_mat2 = b.mat(Color::srgb(0.76, 0.74, 0.70), 0.95, 0.0);
 
@@ -506,14 +523,17 @@ pub fn build(b: &mut Builder) {
         };
         let s = 0.85 + r[2] * 0.6;
         let scale = Vec3::new(s, s * (0.9 + r[0] * 0.3), s);
-        b.commands.spawn((
+        let mut e = b.commands.spawn((
             Mesh3d(trees[kind].clone()),
             MeshMaterial3d(paint.clone()),
             Transform::from_xyz(p.x, y(p) - 0.05, p.y)
                 .with_rotation(Quat::from_rotation_y(r[1] * TAU))
                 .with_scale(scale),
-            Tree { scale },
         ));
+        // only trees in the yard can get between the camera and the robot
+        if inside {
+            e.insert(Tree);
+        }
         if inside {
             b.block(p, Vec2::splat(0.22 * s));
         }

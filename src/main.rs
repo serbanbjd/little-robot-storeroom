@@ -15,6 +15,7 @@ use bevy::pbr::ScreenSpaceAmbientOcclusion;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::render::view::NoIndirectDrawing;
 use bevy::window::WindowResolution;
 use robot::Robot;
 
@@ -65,6 +66,10 @@ fn setup_camera(mut commands: Commands) {
             },
             ..default()
         },
+        // Bevy 0.20's GPU-driven (indirect) drawing can draw meshes with another
+        // mesh's material on some GPUs (bevyengine/bevy#26245): trees came out
+        // black and flickered on Metal. Direct drawing avoids it.
+        NoIndirectDrawing,
         MainCamera,
     ));
 }

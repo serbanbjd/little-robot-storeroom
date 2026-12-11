@@ -43,8 +43,8 @@ The yard is about 77 by 70 metres, fenced all round. You can drive anywhere in i
   paths are 20% faster than grass.
 - Trees and rocks are solid. Bushes, flowers and grass are not. The flat grey
   stepping stones can be jumped onto, and the pond is shallow enough to drive through.
-- The camera follows the robot outside. Trees that would block the view shrink out
-  of the way and grow back afterwards.
+- The camera follows the robot outside. Trees that would hide the robot turn
+  see-through until it has passed.
 - Distance fog fades the far hills into the sky and hides the edge of the world.
 
 ![The pond](docs/pond.png)
