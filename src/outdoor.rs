@@ -706,8 +706,9 @@ pub fn build(b: &mut Builder) {
     let apron_x = EXIT_X + 2.6;
     b.cube(
         None,
-        Vec3::new(apron_x - EXIT_X + 0.3, 0.3, z1 - z0),
-        Vec3::new((EXIT_X + apron_x) / 2.0 - 0.15, -0.15, (z0 + z1) / 2.0),
+        // starts where the loading bay's floor slab ends, so the two don't overlap
+        Vec3::new(apron_x - EXIT_X - 0.3, 0.3, z1 - z0),
+        Vec3::new((EXIT_X + apron_x) / 2.0 + 0.15, -0.15, (z0 + z1) / 2.0),
         &concrete,
     );
     b.ground.push(Surface::Flat {
@@ -818,14 +819,16 @@ pub fn exit_wall(b: &mut Builder, wall: &Handle<StandardMaterial>, trim: &Handle
     b.commands.entity(e).insert(NotShadowCaster);
     // hazard-striped door frame
     let n = 9;
-    for z in [d0 - 0.09, d1 + 0.09] {
+    // (the frame pokes 2 cm into the opening so that no face of it lies in
+    // the same plane as the wall's cut edges, which would flicker)
+    for z in [d0 - 0.07, d1 + 0.07] {
         for i in 0..n {
             let h = (EXIT_H + 0.18) / n as f32;
             let m = if i % 2 == 0 { &yellow } else { &dark };
             b.cube(None, Vec3::new(0.46, h, 0.18), Vec3::new(x, (i as f32 + 0.5) * h, z), m);
         }
     }
-    b.cube(None, Vec3::new(0.46, 0.18, d1 - d0 + 0.36), Vec3::new(x, EXIT_H + 0.09, (d0 + d1) / 2.0), &yellow);
+    b.cube(None, Vec3::new(0.47, 0.18, d1 - d0 + 0.3), Vec3::new(x, EXIT_H + 0.07, (d0 + d1) / 2.0), &yellow);
     // the rolled-up shutter above the opening, and its guide rails
     b.cube(None, Vec3::new(0.2, 0.5, d1 - d0 + 0.3), Vec3::new(x + 0.25, EXIT_H + 0.4, (d0 + d1) / 2.0), &steel);
     for i in 0..3 {
