@@ -37,14 +37,14 @@ pub struct ScenePlugin;
 
 impl Plugin for ScenePlugin {
     fn build(&self, app: &mut App) {
-        app.insert_resource(ClearColor(Color::BLACK))
+        app.insert_resource(ClearColor(crate::outdoor::SKY))
             .insert_resource(GlobalAmbientLight {
                 color: Color::srgb(0.78, 0.86, 1.0),
                 brightness: 450.0,
                 ..default()
             })
             .add_systems(Startup, setup_room)
-            .add_systems(Update, tick_clock);
+            .add_systems(Update, (tick_clock, crate::outdoor::duck_trees));
     }
 }
 
@@ -496,6 +496,7 @@ fn setup_room(
     ));
 
     crate::room2::build(&mut b);
+    crate::outdoor::build(&mut b);
 
     let obstacles = Obstacles(std::mem::take(&mut b.obstacles));
     let ground = Ground(std::mem::take(&mut b.ground));

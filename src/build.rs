@@ -33,7 +33,8 @@ impl Surface {
     }
 }
 
-/// Height map of the level: the floor plus every raised surface.
+/// Height map of the level: the bare ground (the rooms' floor, or the terrain
+/// outdoors) plus every raised surface.
 #[derive(Resource, Default, Clone)]
 pub struct Ground(pub Vec<Surface>);
 
@@ -49,7 +50,7 @@ impl Ground {
             .iter()
             .filter_map(|s| s.height_at(p))
             .filter(|h| *h <= limit)
-            .fold(0.0, f32::max)
+            .fold(crate::outdoor::base_height(p), f32::max)
     }
 
     /// Footprints (min, max) of the parts of surfaces taller than `limit`:

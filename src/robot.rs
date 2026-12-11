@@ -3,11 +3,12 @@
 
 use crate::build::{Builder, Ground, Obstacles};
 use crate::textures::Textures;
-use crate::scene::{Pushable, FRONT_Z, HALF_D, HALF_W, ROOM2_MAX_X};
+use crate::outdoor::{self, YARD_MAX, YARD_MIN};
+use crate::scene::{Pushable, HALF_W};
 use bevy::prelude::*;
 use std::f32::consts::FRAC_PI_2;
 
-const SCALE: f32 = 1.35;
+pub const SCALE: f32 = 1.35;
 const RADIUS: f32 = 0.42 * SCALE;
 const MAX_SPEED: f32 = 3.2;
 const ACCEL: f32 = 12.0;
@@ -45,11 +46,34 @@ pub struct Robot {
     pivot: Vec3,
 }
 
+/// Where the robot starts (x, z) and which way it faces; used again on restart.
+#[derive(Resource, Clone, Copy)]
+pub struct StartPos {
+    pub pos: Vec2,
+    pub yaw: f32,
+}
+
+/// When true the robot ignores the driving keys (e.g. after a run ends).
+#[derive(Resource, Default)]
+pub struct InputLock(pub bool);
+
+impl Robot {
+    /// Put the robot back at the start, at rest.
+    pub fn reset(&mut self, tf: &mut Transform, start: StartPos) {
+        *self = Robot {
+            yaw: start.yaw,
+            ..default()
+        };
+        tf.translation = Vec3::new(start.pos.x, 0.0, start.pos.y);
+        tf.rotation = Quat::from_rotation_y(start.yaw);
+    }
+}
+
 #[derive(Component)]
 struct Wheel;
 
 #[derive(Component)]
-struct Chassis;
+pub struct Chassis;
 
 #[derive(Component)]
 struct Headlight;
@@ -58,7 +82,8 @@ pub struct RobotPlugin;
 
 impl Plugin for RobotPlugin {
     fn build(&self, app: &mut App) {
-        app.add_systems(Startup, spawn_robot)
+        app.init_resource::<InputLock>()
+            .add_systems(Startup, spawn_robot)
             .add_systems(
                 Update,
                 (drive, (push_props, animate_robot, toggle_headlights)).chain(),
@@ -88,6 +113,7 @@ fn spawn_robot(
         })
         .unwrap_or(Vec2::new(-2.4, 1.0));
     let yaw = 0.35;
+    b.commands.insert_resource(StartPos { pos: start, yaw });
     let root = b.group(
         None,
         Transform::from_xyz(start.x, 0.0, start.y)
@@ -159,9 +185,10 @@ fn spawn_robot(
     }
 }
 
-fn drive(
+pub fn drive(
     time: Res<Time>,
     keys: Res<ButtonInput<KeyCode>>,
+    lock: Res<InputLock>,
     obstacles: Res<Obstacles>,
     ground: Res<Ground>,
     mut q: Query<(&mut Robot, &mut Transform)>,
@@ -181,19 +208,26 @@ fn drive(
         input.x += 1.0;
     }
     let boost = if keys.pressed(KeyCode::ShiftLeft) { 1.6 } else { 1.0 };
-    let jump = keys.just_pressed(KeyCode::Space);
+    let mut jump = keys.just_pressed(KeyCode::Space);
+    if lock.0 {
+        input = Vec2::ZERO;
+        jump = false;
+    }
 
     for (mut robot, mut tf) in &mut q {
         let r = &mut *robot;
 
         // --- horizontal ---
-        let target = input.normalize_or_zero() * MAX_SPEED * boost;
+        let cur = Vec2::new(tf.translation.x, tf.translation.z);
+        let dir = input.normalize_or_zero();
+        // outdoors, hills and paths change the top speed
+        let terrain = if r.grounded { outdoor::speed_factor(cur, dir) } else { 1.0 };
+        let target = dir * MAX_SPEED * boost * terrain;
         let dv = target - r.velocity;
         let control = if r.grounded { 1.0 } else { AIR_CONTROL };
         let step = ACCEL * control * dt;
         r.velocity += if dv.length() > step { dv.normalize() * step } else { dv };
 
-        let cur = Vec2::new(tf.translation.x, tf.translation.z);
         // Raised surfaces too tall to roll onto act like walls.
         let mut walls = obstacles.0.clone();
         walls.extend(ground.walls_above(r.y + STEP_UP));
@@ -294,7 +328,7 @@ fn drive(
 /// too tall to be standing on.
 fn support_height(ground: &Ground, p: Vec2, y: f32) -> f32 {
     let limit = y + STEP_UP;
-    let mut h = 0.0_f32;
+    let mut h = f32::MIN;
     let mut consider = |q: Vec2| {
         let g = ground.height_at_below(q, limit);
         h = h.max(g);
@@ -361,7 +395,7 @@ fn ground_normal(ground: &Ground, p: Vec2, y: f32) -> Vec3 {
     Vec3::new(-hx / (2.0 * d), 1.0, -hz / (2.0 * d)).normalize()
 }
 
-/// Keep a circle inside the level and out of every obstacle box.
+/// Keep a circle out of every obstacle box (walls and fences included).
 fn resolve(mut p: Vec2, r: f32, boxes: &[(Vec2, Vec2)]) -> Vec2 {
     for _ in 0..2 {
         for (min, max) in boxes {
@@ -387,8 +421,9 @@ fn resolve(mut p: Vec2, r: f32, boxes: &[(Vec2, Vec2)]) -> Vec2 {
                 }
             }
         }
-        p.x = p.x.clamp(-HALF_W + r, ROOM2_MAX_X - r);
-        p.y = p.y.clamp(-HALF_D + r, FRONT_Z - r);
+        // walls and the yard fence are obstacle boxes; this is only a backstop
+        p.x = p.x.clamp(-HALF_W + r, YARD_MAX.x - r);
+        p.y = p.y.clamp(YARD_MIN.y + r, YARD_MAX.y - r);
     }
     p
 }
