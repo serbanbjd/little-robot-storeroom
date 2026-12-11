@@ -66,7 +66,9 @@ On Linux you may need the usual Bevy system packages, e.g. on Ubuntu:
 
 | Key | Action |
 | --- | --- |
-| W A S D / arrow keys | Drive |
+| W / Up | Drive forward |
+| S / Down | Reverse |
+| A D / Left Right | Steer (also turns on the spot; flips in reverse, like a car) |
 | Space | Jump |
 | Left Shift | Boost |
 | F | Toggle headlights |
@@ -118,7 +120,7 @@ lands.
   (`WAREHOUSE_SCREENSHOT_FRAME=n` picks the frame).
 - `WAREHOUSE_START=x,z` sets where the robot starts, e.g. `11,-2.7` is at the foot of the ramp.
 - `WAREHOUSE_AUTOPILOT` presses keys on a frame schedule, e.g.
-  `5:+D,90:+S,90:-D,140:+Space` (`=1` runs a short default route).
+  `5:+W,40:+D,60:-D,140:+Space` (`=1` runs a short default route).
   Add `WAREHOUSE_TRACE=1` to log the robot's position every frame.
 - `WAREHOUSE_GOTO="x,z;x,z;..."` drives through a list of waypoints instead
   (`WAREHOUSE_GOTO_BOOST=1` holds Shift), e.g. run 2 end to end:
