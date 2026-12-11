@@ -5,6 +5,7 @@
 
 mod build;
 mod delivery;
+mod outdoor;
 mod robot;
 mod room2;
 mod scene;
@@ -55,13 +56,22 @@ fn setup_camera(mut commands: Commands) {
         },
         Msaa::Off,
         ScreenSpaceAmbientOcclusion::default(),
+        // far hills fade into the sky, which also hides the edge of the world
+        DistanceFog {
+            color: outdoor::SKY,
+            falloff: FogFalloff::Linear {
+                start: 42.0,
+                end: 100.0,
+            },
+            ..default()
+        },
         MainCamera,
     ));
 }
 
 fn setup_ui(mut commands: Commands) {
     commands.spawn((
-        Text::new("WASD / arrows: drive   Space: jump   Shift: boost   F: headlights   R: restart"),
+        Text::new("WASD / arrows: drive   Space: jump   Shift: boost   F: headlights   R: restart   1 2: delivery runs   3: free roam"),
         TextFont {
             font_size: FontSize::Px(18.0),
             ..default()
@@ -76,8 +86,8 @@ fn setup_ui(mut commands: Commands) {
     ));
 }
 
-/// The camera angle is fixed. It pans to whichever room the robot is in and
-/// drifts a little toward the robot.
+/// The camera angle is fixed. Indoors it pans to whichever room the robot is
+/// in and drifts a little toward the robot; out in the yard it follows the robot.
 fn follow_camera(
     time: Res<Time>,
     robot: Single<&Transform, (With<Robot>, Without<MainCamera>)>,
@@ -85,13 +95,16 @@ fn follow_camera(
     mut snapped: Local<bool>,
 ) {
     let r = robot.translation;
-    let room_x = if r.x > scene::HALF_W + 0.15 {
-        scene::ROOM_CENTERS[1]
+    let focus = if r.x > outdoor::EXIT_X + 0.6 {
+        CAM_FOCUS + Vec3::new(r.x, r.y, r.z - 1.0)
     } else {
-        scene::ROOM_CENTERS[0]
+        let room_x = if r.x > scene::HALF_W + 0.15 {
+            scene::ROOM_CENTERS[1]
+        } else {
+            scene::ROOM_CENTERS[0]
+        };
+        CAM_FOCUS + Vec3::new(room_x + (r.x - room_x) * 0.2, r.y * 0.3, r.z * 0.12)
     };
-    let focus = CAM_FOCUS
-        + Vec3::new(room_x + (r.x - room_x) * 0.2, r.y * 0.3, r.z * 0.12);
     let target = focus + CAM_OFFSET;
     let k = if *snapped { (2.5 * time.delta_secs()).min(1.0) } else { 1.0 };
     *snapped = true;
@@ -127,16 +140,57 @@ fn auto_screenshot(
 /// itself (handy for testing). Format: `frame:+Key,frame:-Key,...`, e.g.
 /// `10:+D,50:+W,80:-D,90:+Space`. Keys: W A S D Space Shift R.
 /// `WAREHOUSE_AUTOPILOT=1` runs a short default route.
+/// `WAREHOUSE_GOTO="x,z;x,z;..."` instead steers through a list of waypoints
+/// (add `WAREHOUSE_GOTO_BOOST=1` to hold Shift).
 fn autopilot(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut frame: Local<u32>,
+    mut waypoint: Local<usize>,
     robot: Query<(&Robot, &Transform)>,
 ) {
+    *frame += 1;
+    if let Ok(route) = std::env::var("WAREHOUSE_GOTO") {
+        let points: Vec<Vec2> = route
+            .split(';')
+            .filter_map(|p| {
+                let (x, z) = p.split_once(',')?;
+                Some(Vec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?))
+            })
+            .collect();
+        if let Ok((_, tf)) = robot.single() {
+            let p = Vec2::new(tf.translation.x, tf.translation.z);
+            while *waypoint < points.len() && p.distance(points[*waypoint]) < 0.8 {
+                *waypoint += 1;
+            }
+            let d = points.get(*waypoint).map_or(Vec2::ZERO, |w| (*w - p).normalize_or_zero());
+            let wanted = [
+                (KeyCode::KeyD, d.x > 0.38),
+                (KeyCode::KeyA, d.x < -0.38),
+                (KeyCode::KeyS, d.y > 0.38),
+                (KeyCode::KeyW, d.y < -0.38),
+                (KeyCode::ShiftLeft, std::env::var("WAREHOUSE_GOTO_BOOST").is_ok() && d != Vec2::ZERO),
+            ];
+            for (key, down) in wanted {
+                if down && *frame > 5 {
+                    keys.press(key);
+                } else if keys.pressed(key) {
+                    keys.release(key);
+                }
+            }
+        }
+    }
+    if std::env::var("WAREHOUSE_TRACE").is_ok() {
+        for (r, tf) in &robot {
+            info!(
+                "frame {:4} pos ({:6.2}, {:5.2}, {:6.2}) vy {:6.2} grounded {}",
+                *frame, tf.translation.x, tf.translation.y, tf.translation.z, r.vy, r.grounded
+            );
+        }
+    }
     let Ok(script) = std::env::var("WAREHOUSE_AUTOPILOT") else {
         return;
     };
     let script = if script == "1" { "10:+D,50:+W,80:-D".to_string() } else { script };
-    *frame += 1;
     for step in script.split(',') {
         let Some((f, action)) = step.split_once(':') else { continue };
         if f.trim().parse::<u32>().ok() != Some(*frame) {
@@ -151,20 +205,16 @@ fn autopilot(
             "Space" => KeyCode::Space,
             "Shift" => KeyCode::ShiftLeft,
             "R" => KeyCode::KeyR,
+            "N" => KeyCode::KeyN,
+            "1" => KeyCode::Digit1,
+            "2" => KeyCode::Digit2,
+            "3" => KeyCode::Digit3,
             _ => continue,
         };
         if press == "+" {
             keys.press(key);
         } else {
             keys.release(key);
-        }
-    }
-    if std::env::var("WAREHOUSE_TRACE").is_ok() {
-        for (r, tf) in &robot {
-            info!(
-                "frame {:4} pos ({:6.2}, {:5.2}, {:6.2}) vy {:6.2} grounded {}",
-                *frame, tf.translation.x, tf.translation.y, tf.translation.z, r.vy, r.grounded
-            );
         }
     }
 }

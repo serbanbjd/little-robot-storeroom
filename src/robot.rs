@@ -3,7 +3,8 @@
 
 use crate::build::{Builder, Ground, Obstacles};
 use crate::textures::Textures;
-use crate::scene::{Pushable, FRONT_Z, HALF_D, HALF_W, ROOM2_MAX_X};
+use crate::outdoor::{self, YARD_MAX, YARD_MIN};
+use crate::scene::{Pushable, HALF_W};
 use bevy::prelude::*;
 use std::f32::consts::FRAC_PI_2;
 
@@ -217,13 +218,16 @@ pub fn drive(
         let r = &mut *robot;
 
         // --- horizontal ---
-        let target = input.normalize_or_zero() * MAX_SPEED * boost;
+        let cur = Vec2::new(tf.translation.x, tf.translation.z);
+        let dir = input.normalize_or_zero();
+        // outdoors, hills and paths change the top speed
+        let terrain = if r.grounded { outdoor::speed_factor(cur, dir) } else { 1.0 };
+        let target = dir * MAX_SPEED * boost * terrain;
         let dv = target - r.velocity;
         let control = if r.grounded { 1.0 } else { AIR_CONTROL };
         let step = ACCEL * control * dt;
         r.velocity += if dv.length() > step { dv.normalize() * step } else { dv };
 
-        let cur = Vec2::new(tf.translation.x, tf.translation.z);
         // Raised surfaces too tall to roll onto act like walls.
         let mut walls = obstacles.0.clone();
         walls.extend(ground.walls_above(r.y + STEP_UP));
@@ -324,7 +328,7 @@ pub fn drive(
 /// too tall to be standing on.
 fn support_height(ground: &Ground, p: Vec2, y: f32) -> f32 {
     let limit = y + STEP_UP;
-    let mut h = 0.0_f32;
+    let mut h = f32::MIN;
     let mut consider = |q: Vec2| {
         let g = ground.height_at_below(q, limit);
         h = h.max(g);
@@ -391,7 +395,7 @@ fn ground_normal(ground: &Ground, p: Vec2, y: f32) -> Vec3 {
     Vec3::new(-hx / (2.0 * d), 1.0, -hz / (2.0 * d)).normalize()
 }
 
-/// Keep a circle inside the level and out of every obstacle box.
+/// Keep a circle out of every obstacle box (walls and fences included).
 fn resolve(mut p: Vec2, r: f32, boxes: &[(Vec2, Vec2)]) -> Vec2 {
     for _ in 0..2 {
         for (min, max) in boxes {
@@ -417,8 +421,9 @@ fn resolve(mut p: Vec2, r: f32, boxes: &[(Vec2, Vec2)]) -> Vec2 {
                 }
             }
         }
-        p.x = p.x.clamp(-HALF_W + r, ROOM2_MAX_X - r);
-        p.y = p.y.clamp(-HALF_D + r, FRONT_Z - r);
+        // walls and the yard fence are obstacle boxes; this is only a backstop
+        p.x = p.x.clamp(-HALF_W + r, YARD_MAX.x - r);
+        p.y = p.y.clamp(YARD_MIN.y + r, YARD_MAX.y - r);
     }
     p
 }

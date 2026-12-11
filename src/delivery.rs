@@ -1,7 +1,10 @@
-//! Delivery Run 1: pick up a parcel in the storeroom and drop it off on the
-//! loading-bay platform before the clock runs out.
+//! Delivery runs: pick up a parcel and drop it off before the clock runs out.
+//! Run 1 stays indoors (storeroom to the loading-bay platform); run 2 heads
+//! out of the loading-bay door and up the path to the mailbox on the knoll.
+//! There is also a free-roam mode with no clock at all.
 
 use crate::build::Builder;
+use crate::outdoor::{self, CRATE_H, EXIT_X, KNOLL, PARCEL_CRATE};
 use crate::robot::{Chassis, InputLock, Robot, StartPos, SCALE};
 use crate::room2::PLATFORM_H;
 use crate::textures::Textures;
@@ -9,30 +12,77 @@ use bevy::light::NotShadowCaster;
 use bevy::prelude::*;
 use std::f32::consts::PI;
 
-/// Where the parcel waits (storeroom, by the side arch).
-pub const PICKUP: Vec2 = Vec2::new(-6.0, -0.9);
-/// Drop-off pad on the raised platform in the loading bay.
-pub const DROPOFF: Vec2 = Vec2::new(20.9, -1.5);
-/// The delivered parcel hops onto a shelf on the wall behind the pad.
-const SHELF: Vec3 = Vec3::new(21.93, PLATFORM_H + 1.2, -1.5);
 const PAD_R: f32 = 0.75;
 /// How close (horizontally) the robot's centre must get to a pad.
 const REACH: f32 = 0.8;
-/// Seconds allowed for the run (`WAREHOUSE_TIME_LIMIT=n` overrides it, for testing).
-pub const TIME_LIMIT: f32 = 35.0;
+const PARCEL: f32 = 0.5;
 
-fn time_limit() -> f32 {
-    static LIMIT: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *LIMIT.get_or_init(|| {
-        std::env::var("WAREHOUSE_TIME_LIMIT")
-            .ok()
-            .and_then(|v| v.parse().ok())
-            .unwrap_or(TIME_LIMIT)
+/// One delivery run.
+pub struct Level {
+    title: &'static str,
+    /// Objective text while fetching and while carrying.
+    fetch: &'static str,
+    carry: &'static str,
+    /// Where the robot starts and which way it faces (`None`: the usual spot).
+    start: Option<(Vec2, f32)>,
+    /// Pads: (x, z) and the height of the ground there.
+    pickup: Vec2,
+    pickup_h: f32,
+    dropoff: Vec2,
+    dropoff_h: f32,
+    /// Where the delivered parcel ends up.
+    rest: Vec3,
+    /// Seconds allowed, and the finish times for three and two stars.
+    limit: f32,
+    stars: [f32; 2],
+}
+
+pub fn levels() -> &'static [Level; 2] {
+    static LEVELS: std::sync::OnceLock<[Level; 2]> = std::sync::OnceLock::new();
+    LEVELS.get_or_init(|| {
+        let mailbox_pad = KNOLL + Vec2::new(0.0, 0.3);
+        let ground = outdoor::terrain();
+        [
+            Level {
+                title: "DELIVERY RUN 1  -  FIRST PARCEL",
+                fetch: "Grab the parcel in the storeroom",
+                carry: "Take it up the ramp to the loading-bay platform",
+                start: None,
+                pickup: Vec2::new(-6.0, -0.9),
+                pickup_h: 0.0,
+                dropoff: Vec2::new(20.9, -1.5),
+                dropoff_h: PLATFORM_H,
+                // a shelf on the wall behind the pad
+                rest: SHELF,
+                limit: 35.0,
+                stars: [12.0, 18.0],
+            },
+            Level {
+                title: "DELIVERY RUN 2  -  THE MAILBOX ON THE HILL",
+                fetch: "Grab the parcel by the loading-bay door",
+                carry: "Head outside and follow the path up to the mailbox",
+                start: Some((Vec2::new(16.0, 2.6), std::f32::consts::FRAC_PI_2)),
+                pickup: Vec2::new(19.6, 2.6),
+                pickup_h: 0.0,
+                dropoff: mailbox_pad,
+                dropoff_h: ground.height(mailbox_pad),
+                rest: Vec3::new(PARCEL_CRATE.x, ground.height(PARCEL_CRATE) + CRATE_H, PARCEL_CRATE.y),
+                limit: 50.0,
+                stars: [16.0, 24.0],
+            },
+        ]
     })
 }
-/// Finish times for three and two stars.
-const STARS: [f32; 2] = [12.0, 18.0];
-const PARCEL: f32 = 0.5;
+/// The delivered parcel of run 1 hops onto a shelf on the wall behind the pad.
+const SHELF: Vec3 = Vec3::new(21.93, PLATFORM_H + 1.2, -1.5);
+
+/// `WAREHOUSE_TIME_LIMIT=n` overrides every run's time limit, for testing.
+fn time_limit(level: &Level) -> f32 {
+    static LIMIT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
+    LIMIT
+        .get_or_init(|| std::env::var("WAREHOUSE_TIME_LIMIT").ok().and_then(|v| v.parse().ok()))
+        .unwrap_or(level.limit)
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -40,15 +90,20 @@ pub enum Phase {
     Carry,
     Delivered,
     OutOfTime,
+    /// No run in progress: just driving around.
+    Roam,
 }
 
 #[derive(Resource)]
 pub struct Run {
+    /// Index into `levels()`.
+    pub level: usize,
     pub phase: Phase,
     /// The clock starts when the robot first moves.
     pub started: bool,
     pub elapsed: f32,
-    pub best: Option<f32>,
+    /// Best time for each run.
+    pub best: [Option<f32>; 2],
     /// Time since the phase last changed (for little animations).
     since_change: f32,
 }
@@ -56,10 +111,11 @@ pub struct Run {
 impl Default for Run {
     fn default() -> Self {
         Run {
+            level: 0,
             phase: Phase::Fetch,
             started: false,
             elapsed: 0.0,
-            best: None,
+            best: [None; 2],
             since_change: 0.0,
         }
     }
@@ -71,10 +127,14 @@ impl Run {
         self.since_change = 0.0;
         info!("delivery phase: {:?} at {:.2}s", phase, self.elapsed);
     }
+    fn lvl(&self) -> &'static Level {
+        &levels()[self.level]
+    }
     pub fn stars(&self) -> usize {
-        if self.elapsed <= STARS[0] {
+        let stars = self.lvl().stars;
+        if self.elapsed <= stars[0] {
             3
-        } else if self.elapsed <= STARS[1] {
+        } else if self.elapsed <= stars[1] {
             2
         } else {
             1
@@ -90,6 +150,17 @@ struct Beacon;
 struct PadRing {
     drop: bool,
 }
+/// A pad's root (moved to wherever the current run needs it).
+#[derive(Component)]
+struct Pad {
+    drop: bool,
+}
+#[derive(Component)]
+struct TitleText;
+#[derive(Component)]
+struct ClockLabel;
+#[derive(Component)]
+struct EndHint;
 #[derive(Component)]
 struct ObjectiveText;
 #[derive(Component)]
@@ -119,7 +190,7 @@ impl Plugin for DeliveryPlugin {
             .add_systems(Startup, (spawn_level, spawn_hud))
             .add_systems(
                 Update,
-                (restart, tick_clock, pick_up_and_drop, animate_markers, update_hud)
+                (switch_run, tick_clock, pick_up_and_drop, animate_markers, update_hud)
                     .chain()
                     .after(crate::robot::drive),
             );
@@ -140,8 +211,13 @@ fn spawn_level(
     let green = b.glow(Color::srgb(0.35, 1.0, 0.4), 3.0);
     let beacon = b.glow(Color::srgb(1.0, 0.85, 0.2), 4.0);
 
-    for (p, h, ring, drop) in [(PICKUP, 0.0, &teal, false), (DROPOFF, PLATFORM_H, &orange, true)] {
+    let first = &levels()[0];
+    for (p, h, ring, drop) in [
+        (first.pickup, first.pickup_h, &teal, false),
+        (first.dropoff, first.dropoff_h, &orange, true),
+    ] {
         let g = b.group(None, Transform::from_xyz(p.x, h, p.y));
+        b.commands.entity(g).insert(Pad { drop });
         let e = b.part(Some(g), Cylinder::new(PAD_R, 0.02), &pad_base, Transform::from_xyz(0.0, 0.01, 0.0));
         b.commands.entity(e).insert(NotShadowCaster);
         let e = b.part(
@@ -169,7 +245,7 @@ fn spawn_level(
     let tape = b.mat(Color::srgb(0.95, 0.85, 0.55), 0.5, 0.0);
     let label = b.mat(Color::srgb(0.90, 0.15, 0.12), 0.6, 0.0);
     let paper = b.mat(Color::srgb(0.97, 0.96, 0.92), 0.8, 0.0);
-    let g = b.group(None, parcel_on_pad(PICKUP, 0.0));
+    let g = b.group(None, parcel_on_pad(first.pickup, first.pickup_h));
     b.commands.entity(g).insert(Parcel);
     let s = PARCEL;
     b.cube(Some(g), Vec3::splat(s), Vec3::new(0.0, s / 2.0, 0.0), &brown);
@@ -240,7 +316,7 @@ fn spawn_hud(mut commands: Commands) {
     node.top = px(16);
     node.left = px(16);
     commands.spawn((node, bg)).with_children(|c| {
-        c.spawn(text("DELIVERY RUN 1  -  FIRST PARCEL", 15.0, YELLOW));
+        c.spawn((text("", 15.0, YELLOW), TitleText));
         c.spawn((text("", 24.0, WHITE), ObjectiveText));
     });
 
@@ -250,7 +326,7 @@ fn spawn_hud(mut commands: Commands) {
     node.right = px(16);
     node.align_items = AlignItems::FlexEnd;
     commands.spawn((node, bg)).with_children(|c| {
-        c.spawn(text("TIME LEFT", 15.0, YELLOW));
+        c.spawn((text("TIME LEFT", 15.0, YELLOW), ClockLabel));
         c.spawn((text("", 34.0, WHITE), TimerText));
         c.spawn((text("", 15.0, DIM), BestText));
     });
@@ -280,7 +356,7 @@ fn spawn_hud(mut commands: Commands) {
                 c.spawn((text("", 52.0, WHITE), EndTitle));
                 c.spawn((text("", 30.0, YELLOW), EndStars));
                 c.spawn((text("", 22.0, WHITE), EndDetail));
-                c.spawn(text("Press R to play again", 18.0, DIM));
+                c.spawn((text("", 18.0, DIM), EndHint));
             });
         });
 }
@@ -292,55 +368,61 @@ fn fmt_time(s: f32) -> String {
 
 fn update_hud(
     run: Res<Run>,
-    mut objective: Single<&mut Text, With<ObjectiveText>>,
-    mut timer: Single<(&mut Text, &mut TextColor), (With<TimerText>, Without<ObjectiveText>)>,
-    mut best: Single<&mut Text, (With<BestText>, Without<TimerText>, Without<ObjectiveText>)>,
+    mut texts: Query<(
+        &mut Text,
+        &mut TextColor,
+        AnyOf<(&TitleText, &ObjectiveText, &ClockLabel, &TimerText, &BestText, &EndTitle, &EndStars, &EndDetail, &EndHint)>,
+    )>,
     mut end: Single<&mut Visibility, With<EndCard>>,
-    mut end_texts: Query<
-        (&mut Text, &mut TextColor, Has<EndTitle>, Has<EndStars>, Has<EndDetail>),
-        (Without<ObjectiveText>, Without<TimerText>, Without<BestText>),
-    >,
 ) {
-    objective.0 = match run.phase {
-        Phase::Fetch => "Grab the parcel in the storeroom",
-        Phase::Carry => "Take it up the ramp to the loading-bay platform",
-        Phase::Delivered => "Delivered!",
-        Phase::OutOfTime => "The parcel is late...",
-    }
-    .into();
-
-    let left = time_limit() - run.elapsed;
-    let (t, color) = &mut *timer;
-    t.0 = fmt_time(left);
-    color.0 = if run.phase == Phase::Delivered {
-        Color::srgb(0.45, 1.0, 0.5)
-    } else if left < 10.0 {
-        Color::srgb(1.0, 0.35, 0.3)
-    } else {
-        WHITE
-    };
-    best.0 = match run.best {
-        Some(b) => format!("Best run {:.1} s", b),
-        None if !run.started => "Clock starts when you move".into(),
-        None => format!("3 stars under {:.0} s", STARS[0]),
-    };
-
+    let level = run.lvl();
+    let roam = run.phase == Phase::Roam;
+    let won = run.phase == Phase::Delivered;
     let done = matches!(run.phase, Phase::Delivered | Phase::OutOfTime);
     **end = if done { Visibility::Inherited } else { Visibility::Hidden };
-    if !done {
-        return;
-    }
-    let won = run.phase == Phase::Delivered;
-    for (mut t, mut c, title, stars, detail) in &mut end_texts {
-        if title {
-            t.0 = if won { "Delivered!" } else { "Out of time!" }.into();
-            c.0 = if won { Color::srgb(0.55, 1.0, 0.55) } else { Color::srgb(1.0, 0.45, 0.4) };
-        } else if stars {
-            let n = if won { run.stars() } else { 0 };
-            t.0 = if won { format!("{n} of 3 stars") } else { "No stars this time".into() };
-        } else if detail {
-            t.0 = if won {
-                let best = run.best.unwrap_or(run.elapsed);
+    let left = time_limit(level) - run.elapsed;
+    let best = run.best[run.level];
+    let last = run.level + 1 == levels().len();
+
+    for (mut t, mut color, kind) in &mut texts {
+        let (title, objective, clock_label, timer, best_text, end_title, end_stars, end_detail, end_hint) = kind;
+        let s: String = if title.is_some() {
+            if roam { "FREE ROAM" } else { level.title }.into()
+        } else if objective.is_some() {
+            match run.phase {
+                Phase::Fetch => level.fetch,
+                Phase::Carry => level.carry,
+                Phase::Delivered => "Delivered!",
+                Phase::OutOfTime => "The parcel is late...",
+                Phase::Roam => "No clock. Go wherever you like",
+            }
+            .into()
+        } else if clock_label.is_some() {
+            if roam { "NO CLOCK" } else { "TIME LEFT" }.into()
+        } else if timer.is_some() {
+            color.0 = if won {
+                Color::srgb(0.45, 1.0, 0.5)
+            } else if left < 10.0 && !roam {
+                Color::srgb(1.0, 0.35, 0.3)
+            } else {
+                WHITE
+            };
+            if roam { "-:--".into() } else { fmt_time(left) }
+        } else if best_text.is_some() {
+            match best {
+                _ if roam => "1 or 2 starts a delivery run".into(),
+                Some(b) => format!("Best run {:.1} s", b),
+                None if !run.started => "Clock starts when you move".into(),
+                None => format!("3 stars under {:.0} s", level.stars[0]),
+            }
+        } else if end_title.is_some() {
+            color.0 = if won { Color::srgb(0.55, 1.0, 0.55) } else { Color::srgb(1.0, 0.45, 0.4) };
+            if won { "Delivered!" } else { "Out of time!" }.into()
+        } else if end_stars.is_some() {
+            if won { format!("{} of 3 stars", run.stars()) } else { "No stars this time".into() }
+        } else if end_detail.is_some() {
+            if won {
+                let best = best.unwrap_or(run.elapsed);
                 if (best - run.elapsed).abs() < 1e-3 {
                     format!("Time {:.1} s   -   new best!", run.elapsed)
                 } else {
@@ -348,7 +430,19 @@ fn update_hud(
                 }
             } else {
                 "The robot needs to be quicker next time".into()
-            };
+            }
+        } else if end_hint.is_some() {
+            match (won, last) {
+                (true, false) => "N: next run   -   R: play again   -   3: free roam",
+                (true, true) => "N: roam freely   -   R: play again",
+                _ => "R: try again   -   3: free roam",
+            }
+            .into()
+        } else {
+            continue;
+        };
+        if t.0 != s {
+            t.0 = s;
         }
     }
 }
@@ -372,8 +466,9 @@ fn tick_clock(
     if run.started {
         run.elapsed += dt;
     }
-    if run.elapsed >= time_limit() {
-        run.elapsed = time_limit();
+    let limit = time_limit(run.lvl());
+    if run.elapsed >= limit {
+        run.elapsed = limit;
         run.set(Phase::OutOfTime);
         lock.0 = true;
     }
@@ -392,8 +487,9 @@ fn pick_up_and_drop(
     let (robot, rtf) = *robot;
     let p = Vec2::new(rtf.translation.x, rtf.translation.z);
     let (pe, mut ptf) = parcel.into_inner();
+    let level = run.lvl();
     match run.phase {
-        Phase::Fetch if p.distance(PICKUP) < REACH && robot.y < 0.3 => {
+        Phase::Fetch if p.distance(level.pickup) < REACH && (robot.y - level.pickup_h).abs() < 0.3 => {
             // hop onto the robot's back
             commands.entity(pe).insert(ChildOf(*chassis));
             *ptf = Transform::from_xyz(0.0, 0.69, -0.03)
@@ -401,12 +497,15 @@ fn pick_up_and_drop(
                 .with_scale(Vec3::splat(1.0 / SCALE));
             run.set(Phase::Carry);
         }
-        Phase::Carry if p.distance(DROPOFF) < REACH && robot.grounded && robot.y > PLATFORM_H - 0.1 => {
+        Phase::Carry
+            if p.distance(level.dropoff) < REACH && robot.grounded && (robot.y - level.dropoff_h).abs() < 0.3 =>
+        {
             commands.entity(pe).remove::<ChildOf>();
-            *ptf = Transform::from_translation(SHELF).with_rotation(Quat::from_rotation_y(0.2));
+            *ptf = Transform::from_translation(level.rest).with_rotation(Quat::from_rotation_y(0.2));
             run.set(Phase::Delivered);
             let t = run.elapsed;
-            run.best = Some(run.best.map_or(t, |b| b.min(t)));
+            let i = run.level;
+            run.best[i] = Some(run.best[i].map_or(t, |b| b.min(t)));
             lock.0 = true;
             for (ring, mut m) in &mut rings {
                 if ring.drop {
@@ -426,9 +525,10 @@ fn animate_markers(
     mut parcel: Single<&mut Transform, (With<Parcel>, Without<Beacon>, Without<PadRing>)>,
 ) {
     let t = time.elapsed_secs();
+    let level = run.lvl();
     let (target, h) = match run.phase {
-        Phase::Fetch => (Some(PICKUP), PARCEL),
-        Phase::Carry => (Some(DROPOFF), PLATFORM_H),
+        Phase::Fetch => (Some(level.pickup), level.pickup_h + PARCEL),
+        Phase::Carry => (Some(level.dropoff), level.dropoff_h),
         _ => (None, 0.0),
     };
     let (btf, vis) = &mut *beacon;
@@ -445,7 +545,7 @@ fn animate_markers(
             Phase::Fetch => !ring.drop,
             Phase::Carry => ring.drop,
             Phase::Delivered => ring.drop,
-            Phase::OutOfTime => false,
+            Phase::OutOfTime | Phase::Roam => false,
         };
         let s = if active { 1.0 + 0.06 * (t * 4.0).sin() } else { 1.0 };
         tf.scale = Vec3::new(s, 0.25, s);
@@ -454,36 +554,88 @@ fn animate_markers(
     if run.phase == Phase::Delivered {
         let k = run.since_change;
         let hop = (k * 9.0).sin().abs() * 0.35 * (-k * 4.0).exp();
-        parcel.translation.y = SHELF.y + hop;
+        parcel.translation.y = level.rest.y + hop;
     }
 }
 
-fn restart(
+/// R restarts the current run, N moves on after a delivery, 1 and 2 pick a
+/// run, 3 switches to free roam. `WAREHOUSE_RUN=2` (or 3) starts there.
+fn switch_run(
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
     mut run: ResMut<Run>,
     mut lock: ResMut<InputLock>,
     start: Res<StartPos>,
-    robot: Single<(&mut Robot, &mut Transform), Without<Parcel>>,
-    parcel: Single<(Entity, &mut Transform), With<Parcel>>,
+    robot: Single<(&mut Robot, &mut Transform), (Without<Parcel>, Without<Pad>)>,
+    parcel: Single<(Entity, &mut Transform, &mut Visibility), (With<Parcel>, Without<Pad>)>,
+    mut pads: Query<(&Pad, &mut Transform, &mut Visibility), Without<Parcel>>,
     mut rings: Query<(&PadRing, &mut MeshMaterial3d<StandardMaterial>)>,
     mats: Res<PadMats>,
+    mut booted: Local<bool>,
 ) {
-    if !keys.just_pressed(KeyCode::KeyR) {
-        return;
+    let count = levels().len();
+    let mut choice = None;
+    if !*booted {
+        *booted = true;
+        choice = std::env::var("WAREHOUSE_RUN").ok().and_then(|v| v.parse::<usize>().ok()).map(|n| n - 1);
     }
+    if keys.just_pressed(KeyCode::KeyR) {
+        choice = Some(if run.phase == Phase::Roam { count } else { run.level });
+    } else if keys.just_pressed(KeyCode::KeyN) && run.phase == Phase::Delivered {
+        choice = Some(run.level + 1);
+    } else if keys.just_pressed(KeyCode::Digit1) {
+        choice = Some(0);
+    } else if keys.just_pressed(KeyCode::Digit2) {
+        choice = Some(1);
+    } else if keys.just_pressed(KeyCode::Digit3) {
+        choice = Some(count);
+    }
+    let Some(choice) = choice else { return };
+
     let (mut r, mut rtf) = robot.into_inner();
-    r.reset(&mut rtf, *start);
-    let (pe, mut ptf) = parcel.into_inner();
+    let (pe, mut ptf, mut pvis) = parcel.into_inner();
     commands.entity(pe).remove::<ChildOf>();
-    *ptf = parcel_on_pad(PICKUP, 0.0);
+    lock.0 = false;
     for (ring, mut m) in &mut rings {
         if ring.drop {
             m.0 = mats.drop_idle.clone();
         }
     }
     let best = run.best;
-    *run = Run { best, ..default() };
-    lock.0 = false;
-    info!("delivery run restarted");
+
+    if choice >= count {
+        // Free roam: stay where you are, unless asked to restart, which
+        // puts the robot just outside the loading-bay door.
+        if run.phase == Phase::Roam && keys.just_pressed(KeyCode::KeyR) {
+            let yaw = std::f32::consts::FRAC_PI_2;
+            r.reset(&mut rtf, StartPos { pos: Vec2::new(EXIT_X + 2.0, 2.6), yaw });
+        }
+        // a parcel that was delivered stays put; one still on the robot's back goes away
+        if run.phase != Phase::Delivered {
+            *pvis = Visibility::Hidden;
+        }
+        for (_, _, mut vis) in &mut pads {
+            *vis = Visibility::Hidden;
+        }
+        *run = Run { level: run.level, phase: Phase::Roam, best, ..default() };
+        info!("free roam");
+        return;
+    }
+
+    let level = &levels()[choice];
+    // `WAREHOUSE_START` (kept in `StartPos`) wins when set, so tests can start anywhere.
+    let begin = match level.start {
+        Some((pos, yaw)) if std::env::var("WAREHOUSE_START").is_err() => StartPos { pos, yaw },
+        _ => *start,
+    };
+    r.reset(&mut rtf, begin);
+    *ptf = parcel_on_pad(level.pickup, level.pickup_h);
+    *pvis = Visibility::Inherited;
+    for (pad, mut tf, mut vis) in &mut pads {
+        let (p, h) = if pad.drop { (level.dropoff, level.dropoff_h) } else { (level.pickup, level.pickup_h) };
+        tf.translation = Vec3::new(p.x, h, p.y);
+        *vis = Visibility::Inherited;
+    }
+    *run = Run { level: choice, best, ..default() };
+    info!("delivery run {} started", choice + 1);
 }

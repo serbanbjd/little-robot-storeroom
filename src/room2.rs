@@ -47,20 +47,9 @@ pub fn build(b: &mut Builder) {
         &wall,
     );
     b.commands.entity(e).insert(NotShadowCaster);
-    let e = b.cube(
-        None,
-        Vec3::new(0.3, WALL_H, HALF_D + FRONT_Z + 0.3),
-        Vec3::new(x1 + 0.15, WALL_H / 2.0, (FRONT_Z - HALF_D) / 2.0 - 0.15),
-        &wall,
-    );
-    b.commands.entity(e).insert(NotShadowCaster);
     b.cube(None, Vec3::new(x1 - ROOM2_MIN_X, 0.12, 0.06), Vec3::new((ROOM2_MIN_X + x1) / 2.0, 0.06, -HALF_D + 0.03), &trim);
-    b.cube(
-        None,
-        Vec3::new(0.06, 0.12, HALF_D + FRONT_Z),
-        Vec3::new(x1 - 0.03, 0.06, (FRONT_Z - HALF_D) / 2.0),
-        &trim,
-    );
+    // right wall, with the door out to the yard
+    crate::outdoor::exit_wall(b, &wall, &trim);
 
     // ---------- platform ----------
     let size = PLATFORM_MAX - PLATFORM_MIN;

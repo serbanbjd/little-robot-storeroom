@@ -25,6 +25,8 @@ pub struct Textures {
     pub brushed: Handle<Image>,
     /// Plain fine noise, for anything that just needs to look less flat.
     pub grain: Handle<Image>,
+    /// The outdoor ground: grass, dirt paths and sand, painted in one piece.
+    pub ground: Handle<Image>,
 }
 
 pub struct TexturesPlugin;
@@ -36,6 +38,7 @@ impl Plugin for TexturesPlugin {
 }
 
 fn make_textures(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
+    let ground = images.add(crate::outdoor::ground_image());
     let mut add = |size: u32, f: &dyn Fn(f32, f32) -> f32| images.add(paint(size, f));
     let textures = Textures {
         floor: add(512, &floor),
@@ -45,6 +48,7 @@ fn make_textures(mut commands: Commands, mut images: ResMut<Assets<Image>>) {
         plate: add(256, &plate),
         brushed: add(256, &brushed),
         grain: add(256, &|u, v| 0.93 + 0.07 * fbm(u * 24.0, v * 24.0, 3, 24)),
+        ground,
     };
     commands.insert_resource(textures);
 }
@@ -81,14 +85,14 @@ fn paint(size: u32, f: &dyn Fn(f32, f32) -> f32) -> Image {
 
 // ---------- noise ----------
 
-fn hash(x: i32, y: i32) -> f32 {
+pub fn hash(x: i32, y: i32) -> f32 {
     let mut h = (x as u32).wrapping_mul(374_761_393) ^ (y as u32).wrapping_mul(668_265_263);
     h = (h ^ (h >> 13)).wrapping_mul(1_274_126_177);
     (h ^ (h >> 16)) as f32 / u32::MAX as f32
 }
 
 /// Smooth value noise that tiles every `period` cells.
-fn noise(x: f32, y: f32, period: i32) -> f32 {
+pub fn noise(x: f32, y: f32, period: i32) -> f32 {
     let (xi, yi) = (x.floor() as i32, y.floor() as i32);
     let (fx, fy) = (x - xi as f32, y - yi as f32);
     let s = |t: f32| t * t * (3.0 - 2.0 * t);
@@ -100,7 +104,7 @@ fn noise(x: f32, y: f32, period: i32) -> f32 {
 }
 
 /// A few octaves of noise; still tiles because each octave doubles the period.
-fn fbm(x: f32, y: f32, octaves: u32, period: i32) -> f32 {
+pub fn fbm(x: f32, y: f32, octaves: u32, period: i32) -> f32 {
     let (mut sum, mut amp, mut freq, mut norm) = (0.0, 1.0, 1.0, 0.0);
     for i in 0..octaves {
         sum += amp * noise(x * freq, y * freq, period << i);
