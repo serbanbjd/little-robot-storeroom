@@ -6,6 +6,7 @@
 mod build;
 mod delivery;
 mod outdoor;
+mod players;
 mod robot;
 mod room2;
 mod scene;
@@ -33,7 +34,7 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((textures::TexturesPlugin, scene::ScenePlugin, robot::RobotPlugin, delivery::DeliveryPlugin))
+        .add_plugins((textures::TexturesPlugin, scene::ScenePlugin, robot::RobotPlugin, players::PlayersPlugin, delivery::DeliveryPlugin))
         .add_systems(Startup, (setup_camera, setup_ui))
         .add_systems(PreUpdate, autopilot.after(bevy::input::InputSystems))
         .add_systems(Update, (follow_camera, auto_screenshot))
@@ -76,9 +77,10 @@ fn setup_camera(mut commands: Commands) {
 
 fn setup_ui(mut commands: Commands) {
     commands.spawn((
-        Text::new("W S: forward, reverse   A D: steer   Space: jump   Shift: boost   F: headlights   R: restart   1 2: delivery runs   3: free roam"),
+        Text::new(players::HINT_SOLO),
+        players::HintText,
         TextFont {
-            font_size: FontSize::Px(18.0),
+            font_size: FontSize::Px(16.0),
             ..default()
         },
         TextColor(Color::srgba(1.0, 1.0, 1.0, 0.75)),
@@ -91,29 +93,59 @@ fn setup_ui(mut commands: Commands) {
     ));
 }
 
-/// The camera angle is fixed. Indoors it pans to whichever room the robot is
-/// in and drifts a little toward the robot; out in the yard it follows the robot.
-fn follow_camera(
-    time: Res<Time>,
-    robot: Single<&Transform, (With<Robot>, Without<MainCamera>)>,
-    mut cam: Single<&mut Transform, With<MainCamera>>,
-    mut snapped: Local<bool>,
-) {
-    let r = robot.translation;
-    let focus = if r.x > outdoor::EXIT_X + 0.6 {
-        CAM_FOCUS + Vec3::new(r.x, r.y, r.z - 1.0)
+/// Where one robot would like the camera to look. Indoors that is the room
+/// it is in, nudged a little toward the robot; out in the yard it is the robot.
+fn robot_focus(r: Vec3) -> Vec3 {
+    if r.x > outdoor::EXIT_X + 0.6 {
+        Vec3::new(r.x, r.y, r.z - 1.0)
     } else {
         let room_x = if r.x > scene::HALF_W + 0.15 {
             scene::ROOM_CENTERS[1]
         } else {
             scene::ROOM_CENTERS[0]
         };
-        CAM_FOCUS + Vec3::new(room_x + (r.x - room_x) * 0.2, r.y * 0.3, r.z * 0.12)
-    };
-    let target = focus + CAM_OFFSET;
+        Vec3::new(room_x + (r.x - room_x) * 0.2, r.y * 0.3, r.z * 0.12)
+    }
+}
+
+/// The camera angle is fixed. Everyone shares one camera: it looks at the
+/// middle of the robots and backs away, as far as it needs to, to keep them
+/// all in the picture.
+fn follow_camera(
+    time: Res<Time>,
+    robots: Query<&Transform, (With<Robot>, Without<MainCamera>)>,
+    cam: Single<(&mut Transform, &mut DistanceFog), With<MainCamera>>,
+    mut snapped: Local<bool>,
+) {
+    let (mut cam, mut fog) = cam.into_inner();
+    let count = robots.iter().count();
+    if count == 0 {
+        return;
+    }
+    let focus = robots.iter().map(|t| robot_focus(t.translation)).sum::<Vec3>() / count as f32;
+    // how far apart the robots are, left to right and front to back
+    let (mut min, mut max) = (Vec3::MAX, Vec3::MIN);
+    for t in &robots {
+        min = min.min(t.translation);
+        max = max.max(t.translation);
+    }
+    let half = (max - min) / 2.0;
+    // Pull back until the robot nearest the camera clears the bottom of the
+    // screen, and the view is wide enough at that robot's distance.
+    let deep = (half.z + 3.5) / 8.6;
+    let wide = ((half.x + 2.0) / 0.53 + 0.92 * half.z) / CAM_OFFSET.length();
+    let zoom = deep.max(wide).max(1.0);
+
+    let target = CAM_FOCUS + focus + CAM_OFFSET * zoom;
     let k = if *snapped { (2.5 * time.delta_secs()).min(1.0) } else { 1.0 };
     *snapped = true;
     cam.translation = cam.translation.lerp(target, k);
+    // push the fog back by as much as the camera has pulled back
+    let pulled = (cam.translation - CAM_FOCUS - focus).length() / CAM_OFFSET.length();
+    fog.falloff = FogFalloff::Linear {
+        start: 42.0 * pulled.max(1.0),
+        end: 100.0 * pulled.max(1.0),
+    };
 }
 
 /// `WAREHOUSE_SCREENSHOT=out.png cargo run` renders some frames, saves one, and quits.
@@ -143,18 +175,25 @@ fn auto_screenshot(
 
 /// `WAREHOUSE_AUTOPILOT` presses keys on a frame schedule so the robot drives by
 /// itself (handy for testing). Format: `frame:+Key,frame:-Key,...`, e.g.
-/// `10:+D,50:+W,80:-D,90:+Space`. Keys: W A S D Space Shift R.
+/// `10:+D,50:+W,80:-D,90:+Space`. Keys: W A S D Space Shift R N 1 2 3, and for
+/// player two Up Down Left Right RShift Enter Backspace.
 /// `WAREHOUSE_AUTOPILOT=1` runs a short default route.
-/// `WAREHOUSE_GOTO="x,z;x,z;..."` instead steers through a list of waypoints
-/// (add `WAREHOUSE_GOTO_BOOST=1` to hold Shift).
+/// `WAREHOUSE_GOTO="x,z;x,z;..."` instead steers player one through a list of
+/// waypoints, and `WAREHOUSE_GOTO2` does the same for player two on the arrow
+/// keys (add `WAREHOUSE_GOTO_BOOST=1` to hold boost).
 fn autopilot(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut frame: Local<u32>,
-    mut waypoint: Local<usize>,
-    robot: Query<(&Robot, &Transform)>,
+    mut waypoint: Local<[usize; 2]>,
+    robot: Query<(&players::Player, &Robot, &Transform)>,
 ) {
     *frame += 1;
-    if let Ok(route) = std::env::var("WAREHOUSE_GOTO") {
+    let routes = [
+        ("WAREHOUSE_GOTO", [KeyCode::KeyA, KeyCode::KeyD, KeyCode::KeyW, KeyCode::ShiftLeft]),
+        ("WAREHOUSE_GOTO2", [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::Enter]),
+    ];
+    for (id, (var, [key_left, key_right, key_go, key_boost])) in routes.into_iter().enumerate() {
+        let Ok(route) = std::env::var(var) else { continue };
         let points: Vec<Vec2> = route
             .split(';')
             .filter_map(|p| {
@@ -162,41 +201,41 @@ fn autopilot(
                 Some(Vec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?))
             })
             .collect();
-        if let Ok((r, tf)) = robot.single() {
-            let p = Vec2::new(tf.translation.x, tf.translation.z);
-            while *waypoint < points.len() && p.distance(points[*waypoint]) < 0.8 {
-                *waypoint += 1;
-            }
-            // steer toward the waypoint, and drive once roughly facing it
-            let (mut left, mut right, mut go) = (false, false, false);
-            if let Some(w) = points.get(*waypoint) {
-                let d = *w - p;
-                let turn = (d.x.atan2(d.y) - r.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-                    - std::f32::consts::PI;
-                left = turn > 0.08;
-                right = turn < -0.08;
-                go = turn.abs() < 0.9;
-            }
-            let wanted = [
-                (KeyCode::KeyA, left),
-                (KeyCode::KeyD, right),
-                (KeyCode::KeyW, go),
-                (KeyCode::ShiftLeft, std::env::var("WAREHOUSE_GOTO_BOOST").is_ok() && go),
-            ];
-            for (key, down) in wanted {
-                if down && *frame > 5 {
-                    keys.press(key);
-                } else if keys.pressed(key) {
-                    keys.release(key);
-                }
+        let Some((_, r, tf)) = robot.iter().find(|(p, ..)| p.id as usize == id) else { continue };
+        let waypoint = &mut waypoint[id];
+        let p = Vec2::new(tf.translation.x, tf.translation.z);
+        while *waypoint < points.len() && p.distance(points[*waypoint]) < 0.8 {
+            *waypoint += 1;
+        }
+        // steer toward the waypoint, and drive once roughly facing it
+        let (mut left, mut right, mut go) = (false, false, false);
+        if let Some(w) = points.get(*waypoint) {
+            let d = *w - p;
+            let turn = (d.x.atan2(d.y) - r.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                - std::f32::consts::PI;
+            left = turn > 0.08;
+            right = turn < -0.08;
+            go = turn.abs() < 0.9;
+        }
+        let wanted = [
+            (key_left, left),
+            (key_right, right),
+            (key_go, go),
+            (key_boost, std::env::var("WAREHOUSE_GOTO_BOOST").is_ok() && go),
+        ];
+        for (key, down) in wanted {
+            if down && *frame > 5 {
+                keys.press(key);
+            } else if keys.pressed(key) {
+                keys.release(key);
             }
         }
     }
     if std::env::var("WAREHOUSE_TRACE").is_ok() {
-        for (r, tf) in &robot {
+        for (p, r, tf) in &robot {
             info!(
-                "frame {:4} pos ({:6.2}, {:5.2}, {:6.2}) vy {:6.2} grounded {}",
-                *frame, tf.translation.x, tf.translation.y, tf.translation.z, r.vy, r.grounded
+                "frame {:4} p{} pos ({:6.2}, {:5.2}, {:6.2}) vy {:6.2} grounded {}",
+                *frame, p.id + 1, tf.translation.x, tf.translation.y, tf.translation.z, r.vy, r.grounded
             );
         }
     }
@@ -222,6 +261,13 @@ fn autopilot(
             "1" => KeyCode::Digit1,
             "2" => KeyCode::Digit2,
             "3" => KeyCode::Digit3,
+            "Up" => KeyCode::ArrowUp,
+            "Down" => KeyCode::ArrowDown,
+            "Left" => KeyCode::ArrowLeft,
+            "Right" => KeyCode::ArrowRight,
+            "RShift" => KeyCode::ShiftRight,
+            "Enter" => KeyCode::Enter,
+            "Backspace" => KeyCode::Backspace,
             _ => continue,
         };
         if press == "+" {

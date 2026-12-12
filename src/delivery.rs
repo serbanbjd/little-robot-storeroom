@@ -2,10 +2,15 @@
 //! Run 1 stays indoors (storeroom to the loading-bay platform); run 2 heads
 //! out of the loading-bay door and up the path to the mailbox on the knoll.
 //! There is also a free-roam mode with no clock at all.
+//!
+//! With two players the run is shared: one parcel, one clock. Either robot can
+//! grab the parcel and either can deliver it, and bumping into the carrier
+//! passes the parcel across, so the robots can run it as a relay.
 
-use crate::build::Builder;
+use crate::build::{Builder, Ground, Obstacles};
+use crate::players::Player;
 use crate::outdoor::{self, CRATE_H, EXIT_X, KNOLL, PARCEL_CRATE};
-use crate::robot::{Chassis, InputLock, Robot, StartPos, SCALE};
+use crate::robot::{Chassis, InputLock, Leaving, Robot, StartPos, RADIUS, SCALE};
 use crate::room2::PLATFORM_H;
 use crate::textures::Textures;
 use bevy::light::NotShadowCaster;
@@ -106,6 +111,11 @@ pub struct Run {
     pub best: [Option<f32>; 2],
     /// Time since the phase last changed (for little animations).
     since_change: f32,
+    /// The robot with the parcel on its back. `None` while carrying means the
+    /// parcel is lying on the ground (its carrier left the game).
+    pub carrier: Option<Entity>,
+    /// A short pause after a pass, so the parcel doesn't ping-pong.
+    pass_cooldown: f32,
 }
 
 impl Default for Run {
@@ -117,6 +127,8 @@ impl Default for Run {
             elapsed: 0.0,
             best: [None; 2],
             since_change: 0.0,
+            carrier: None,
+            pass_cooldown: 0.0,
         }
     }
 }
@@ -391,6 +403,7 @@ fn update_hud(
         } else if objective.is_some() {
             match run.phase {
                 Phase::Fetch => level.fetch,
+                Phase::Carry if run.carrier.is_none() => "The parcel is on the ground: grab it!",
                 Phase::Carry => level.carry,
                 Phase::Delivered => "Delivered!",
                 Phase::OutOfTime => "The parcel is late...",
@@ -453,14 +466,14 @@ fn tick_clock(
     time: Res<Time>,
     mut run: ResMut<Run>,
     mut lock: ResMut<InputLock>,
-    robot: Single<&Robot>,
+    robots: Query<&Robot>,
 ) {
     let dt = time.delta_secs().min(0.05);
     run.since_change += dt;
     if !matches!(run.phase, Phase::Fetch | Phase::Carry) {
         return;
     }
-    if !run.started && robot.velocity.length() > 0.05 {
+    if !run.started && robots.iter().any(|r| r.velocity.length() > 0.05) {
         run.started = true;
     }
     if run.started {
@@ -474,42 +487,98 @@ fn tick_clock(
     }
 }
 
+/// How close two robots' centres must be to hand the parcel over.
+const PASS_REACH: f32 = 2.0 * RADIUS + 0.12;
+
 fn pick_up_and_drop(
+    time: Res<Time>,
     mut commands: Commands,
     mut run: ResMut<Run>,
     mut lock: ResMut<InputLock>,
-    robot: Single<(&Robot, &Transform), Without<Parcel>>,
-    chassis: Single<Entity, With<Chassis>>,
+    ground: Res<Ground>,
+    robots: Query<(Entity, &Player, &Robot, &Transform, Has<Leaving>), Without<Parcel>>,
+    chassis: Query<(Entity, &ChildOf), With<Chassis>>,
     parcel: Single<(Entity, &mut Transform), With<Parcel>>,
     mut rings: Query<(&PadRing, &mut MeshMaterial3d<StandardMaterial>)>,
     mats: Res<PadMats>,
 ) {
-    let (robot, rtf) = *robot;
-    let p = Vec2::new(rtf.translation.x, rtf.translation.z);
     let (pe, mut ptf) = parcel.into_inner();
     let level = run.lvl();
-    match run.phase {
-        Phase::Fetch if p.distance(level.pickup) < REACH && (robot.y - level.pickup_h).abs() < 0.3 => {
-            // hop onto the robot's back
-            commands.entity(pe).insert(ChildOf(*chassis));
-            *ptf = Transform::from_xyz(0.0, 0.69, -0.03)
-                .with_rotation(Quat::from_rotation_y(0.12))
-                .with_scale(Vec3::splat(1.0 / SCALE));
-            run.set(Phase::Carry);
+    run.pass_cooldown -= time.delta_secs().min(0.05);
+    let flat = |tf: &Transform| Vec2::new(tf.translation.x, tf.translation.z);
+    // the parcel hops onto a robot's back
+    let load = |commands: &mut Commands, ptf: &mut Transform, robot: Entity| {
+        let Some((body, _)) = chassis.iter().find(|(_, parent)| parent.parent() == robot) else { return false };
+        commands.entity(pe).insert(ChildOf(body));
+        *ptf = Transform::from_xyz(0.0, 0.69, -0.03)
+            .with_rotation(Quat::from_rotation_y(0.12))
+            .with_scale(Vec3::splat(1.0 / SCALE));
+        true
+    };
+
+    if run.phase == Phase::Carry {
+        // a carrier who leaves the game sets the parcel down where they stood
+        if let Some(carrier) = run.carrier {
+            match robots.get(carrier) {
+                Ok((.., false)) => {}
+                gone => {
+                    let at = gone.map(|(_, _, r, tf, _)| (flat(tf), r.y)).unwrap_or((level.pickup, level.pickup_h));
+                    let h = ground.height_at_below(at.0, at.1 + 0.2);
+                    commands.entity(pe).remove::<ChildOf>();
+                    *ptf = parcel_on_pad(at.0, h);
+                    run.carrier = None;
+                    info!("parcel set down at ({:.1}, {:.1})", at.0.x, at.0.y);
+                }
+            }
         }
-        Phase::Carry
-            if p.distance(level.dropoff) < REACH && robot.grounded && (robot.y - level.dropoff_h).abs() < 0.3 =>
-        {
-            commands.entity(pe).remove::<ChildOf>();
-            *ptf = Transform::from_translation(level.rest).with_rotation(Quat::from_rotation_y(0.2));
-            run.set(Phase::Delivered);
-            let t = run.elapsed;
-            let i = run.level;
-            run.best[i] = Some(run.best[i].map_or(t, |b| b.min(t)));
-            lock.0 = true;
-            for (ring, mut m) in &mut rings {
-                if ring.drop {
-                    m.0 = mats.drop_done.clone();
+    }
+
+    match (run.phase, run.carrier) {
+        // waiting on its pad, or lying where a leaving player set it down
+        (Phase::Fetch, _) | (Phase::Carry, None) => {
+            let at = Vec2::new(ptf.translation.x, ptf.translation.z);
+            let h = ptf.translation.y - 0.03;
+            let taker = robots
+                .iter()
+                .find(|(_, _, r, tf, leaving)| !leaving && flat(tf).distance(at) < REACH && (r.y - h).abs() < 0.3);
+            if let Some((e, player, ..)) = taker {
+                if load(&mut commands, &mut ptf, e) {
+                    run.carrier = Some(e);
+                    if run.phase == Phase::Fetch {
+                        run.set(Phase::Carry);
+                    }
+                    info!("player {} has the parcel", player.id + 1);
+                }
+            }
+        }
+        (Phase::Carry, Some(carrier)) => {
+            let Ok((_, _, robot, rtf, _)) = robots.get(carrier) else { return };
+            let p = flat(rtf);
+            if p.distance(level.dropoff) < REACH && robot.grounded && (robot.y - level.dropoff_h).abs() < 0.3 {
+                commands.entity(pe).remove::<ChildOf>();
+                *ptf = Transform::from_translation(level.rest).with_rotation(Quat::from_rotation_y(0.2));
+                run.carrier = None;
+                run.set(Phase::Delivered);
+                let t = run.elapsed;
+                let i = run.level;
+                run.best[i] = Some(run.best[i].map_or(t, |b| b.min(t)));
+                lock.0 = true;
+                for (ring, mut m) in &mut rings {
+                    if ring.drop {
+                        m.0 = mats.drop_done.clone();
+                    }
+                }
+            } else if run.pass_cooldown <= 0.0 {
+                // bump into a team-mate to hand the parcel over
+                let mate = robots.iter().find(|(e, _, r, tf, leaving)| {
+                    *e != carrier && !leaving && flat(tf).distance(p) < PASS_REACH && (r.y - robot.y).abs() < 0.8
+                });
+                if let Some((e, player, ..)) = mate {
+                    if load(&mut commands, &mut ptf, e) {
+                        run.carrier = Some(e);
+                        run.pass_cooldown = 1.2;
+                        info!("parcel passed to player {} at {:.2}s", player.id + 1, run.elapsed);
+                    }
                 }
             }
         }
@@ -528,6 +597,10 @@ fn animate_markers(
     let level = run.lvl();
     let (target, h) = match run.phase {
         Phase::Fetch => (Some(level.pickup), level.pickup_h + PARCEL),
+        // set down on the ground: point at the parcel itself
+        Phase::Carry if run.carrier.is_none() => {
+            (Some(Vec2::new(parcel.translation.x, parcel.translation.z)), parcel.translation.y + PARCEL)
+        }
         Phase::Carry => (Some(level.dropoff), level.dropoff_h),
         _ => (None, 0.0),
     };
@@ -566,17 +639,19 @@ fn switch_run(
     mut run: ResMut<Run>,
     mut lock: ResMut<InputLock>,
     start: Res<StartPos>,
-    robot: Single<(&mut Robot, &mut Transform), (Without<Parcel>, Without<Pad>)>,
+    obstacles: Res<Obstacles>,
+    mut robots: Query<(&Player, &mut Robot, &mut Transform), (Without<Parcel>, Without<Pad>)>,
     parcel: Single<(Entity, &mut Transform, &mut Visibility), (With<Parcel>, Without<Pad>)>,
     mut pads: Query<(&Pad, &mut Transform, &mut Visibility), Without<Parcel>>,
     mut rings: Query<(&PadRing, &mut MeshMaterial3d<StandardMaterial>)>,
     mats: Res<PadMats>,
-    mut booted: Local<bool>,
+    mut frames: Local<u32>,
 ) {
     let count = levels().len();
     let mut choice = None;
-    if !*booted {
-        *booted = true;
+    // (on the third frame, so a `WAREHOUSE_PLAYERS=2` robot is there to line up too)
+    *frames += 1;
+    if *frames == 3 {
         choice = std::env::var("WAREHOUSE_RUN").ok().and_then(|v| v.parse::<usize>().ok()).map(|n| n - 1);
     }
     if keys.just_pressed(KeyCode::KeyR) {
@@ -592,7 +667,6 @@ fn switch_run(
     }
     let Some(choice) = choice else { return };
 
-    let (mut r, mut rtf) = robot.into_inner();
     let (pe, mut ptf, mut pvis) = parcel.into_inner();
     commands.entity(pe).remove::<ChildOf>();
     lock.0 = false;
@@ -608,7 +682,10 @@ fn switch_run(
         // puts the robot just outside the loading-bay door.
         if run.phase == Phase::Roam && keys.just_pressed(KeyCode::KeyR) {
             let yaw = std::f32::consts::FRAC_PI_2;
-            r.reset(&mut rtf, StartPos { pos: Vec2::new(EXIT_X + 2.0, 2.6), yaw });
+            let door = StartPos { pos: Vec2::new(EXIT_X + 2.0, 2.6), yaw };
+            for (player, mut r, mut rtf) in &mut robots {
+                r.reset(&mut rtf, door.for_player(player.id, &obstacles));
+            }
         }
         // a parcel that was delivered stays put; one still on the robot's back goes away
         if run.phase != Phase::Delivered {
@@ -628,7 +705,9 @@ fn switch_run(
         Some((pos, yaw)) if std::env::var("WAREHOUSE_START").is_err() => StartPos { pos, yaw },
         _ => *start,
     };
-    r.reset(&mut rtf, begin);
+    for (player, mut r, mut rtf) in &mut robots {
+        r.reset(&mut rtf, begin.for_player(player.id, &obstacles));
+    }
     *ptf = parcel_on_pad(level.pickup, level.pickup_h);
     *pvis = Visibility::Inherited;
     for (pad, mut tf, mut vis) in &mut pads {
