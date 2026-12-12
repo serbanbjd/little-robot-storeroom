@@ -15,6 +15,7 @@ use bevy::pbr::ScreenSpaceAmbientOcclusion;
 use bevy::post_process::bloom::Bloom;
 use bevy::prelude::*;
 use bevy::render::view::screenshot::{save_to_disk, Screenshot};
+use bevy::render::view::NoIndirectDrawing;
 use bevy::window::WindowResolution;
 use robot::Robot;
 
@@ -65,13 +66,17 @@ fn setup_camera(mut commands: Commands) {
             },
             ..default()
         },
+        // Bevy 0.20's GPU-driven (indirect) drawing can draw meshes with another
+        // mesh's material on some GPUs (bevyengine/bevy#26245): trees came out
+        // black and flickered on Metal. Direct drawing avoids it.
+        NoIndirectDrawing,
         MainCamera,
     ));
 }
 
 fn setup_ui(mut commands: Commands) {
     commands.spawn((
-        Text::new("WASD / arrows: drive   Space: jump   Shift: boost   F: headlights   R: restart   1 2: delivery runs   3: free roam"),
+        Text::new("W S: forward, reverse   A D: steer   Space: jump   Shift: boost   F: headlights   R: restart   1 2: delivery runs   3: free roam"),
         TextFont {
             font_size: FontSize::Px(18.0),
             ..default()
@@ -157,18 +162,26 @@ fn autopilot(
                 Some(Vec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?))
             })
             .collect();
-        if let Ok((_, tf)) = robot.single() {
+        if let Ok((r, tf)) = robot.single() {
             let p = Vec2::new(tf.translation.x, tf.translation.z);
             while *waypoint < points.len() && p.distance(points[*waypoint]) < 0.8 {
                 *waypoint += 1;
             }
-            let d = points.get(*waypoint).map_or(Vec2::ZERO, |w| (*w - p).normalize_or_zero());
+            // steer toward the waypoint, and drive once roughly facing it
+            let (mut left, mut right, mut go) = (false, false, false);
+            if let Some(w) = points.get(*waypoint) {
+                let d = *w - p;
+                let turn = (d.x.atan2(d.y) - r.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                left = turn > 0.08;
+                right = turn < -0.08;
+                go = turn.abs() < 0.9;
+            }
             let wanted = [
-                (KeyCode::KeyD, d.x > 0.38),
-                (KeyCode::KeyA, d.x < -0.38),
-                (KeyCode::KeyS, d.y > 0.38),
-                (KeyCode::KeyW, d.y < -0.38),
-                (KeyCode::ShiftLeft, std::env::var("WAREHOUSE_GOTO_BOOST").is_ok() && d != Vec2::ZERO),
+                (KeyCode::KeyA, left),
+                (KeyCode::KeyD, right),
+                (KeyCode::KeyW, go),
+                (KeyCode::ShiftLeft, std::env::var("WAREHOUSE_GOTO_BOOST").is_ok() && go),
             ];
             for (key, down) in wanted {
                 if down && *frame > 5 {
@@ -190,7 +203,7 @@ fn autopilot(
     let Ok(script) = std::env::var("WAREHOUSE_AUTOPILOT") else {
         return;
     };
-    let script = if script == "1" { "10:+D,50:+W,80:-D".to_string() } else { script };
+    let script = if script == "1" { "10:+W,40:+D,60:-D".to_string() } else { script };
     for step in script.split(',') {
         let Some((f, action)) = step.split_once(':') else { continue };
         if f.trim().parse::<u32>().ok() != Some(*frame) {

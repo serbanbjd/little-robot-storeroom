@@ -409,27 +409,152 @@ fn in_yard(p: Vec2, margin: f32) -> bool {
     p.x > YARD_MIN.x + margin && p.x < YARD_MAX.x - margin && p.y > YARD_MIN.y + margin && p.y < YARD_MAX.y - margin
 }
 
-/// A tree, and the size it normally stands at.
+/// A tree that can turn see-through when it hides the robot.
 #[derive(Component)]
-pub struct Tree {
-    scale: Vec3,
+pub struct Tree;
+
+/// The solid and the see-through material shared by every tree.
+#[derive(Resource)]
+pub struct TreeMats {
+    solid: Handle<StandardMaterial>,
+    ghost: Handle<StandardMaterial>,
 }
 
-/// Trees standing between the camera and the robot duck down out of the way,
-/// then grow back once the robot has moved on.
-pub fn duck_trees(
-    time: Res<Time>,
-    robot: Single<&Transform, (With<crate::robot::Robot>, Without<Tree>)>,
-    mut trees: Query<(&Tree, &mut Transform)>,
+/// Trees standing between the camera and the robot turn see-through, and
+/// solid again once the robot has moved on. They never change size or shape.
+pub fn ghost_trees(
+    mats: Option<Res<TreeMats>>,
+    robot: Single<&Transform, With<crate::robot::Robot>>,
+    mut trees: Query<(&Transform, &mut MeshMaterial3d<StandardMaterial>), With<Tree>>,
 ) {
+    let Some(mats) = mats else { return };
     let r = robot.translation;
-    let k = (6.0 * time.delta_secs()).min(1.0);
-    for (tree, mut tf) in &mut trees {
+    for (tf, mut mat) in &mut trees {
         let (dx, dz) = (tf.translation.x - r.x, tf.translation.z - r.z);
-        let blocking = r.x > EXIT_X - 3.0 && dz > 0.6 && dz < 17.0 && dx.abs() < 2.2 + 0.22 * dz;
-        let target = if blocking { tree.scale * Vec3::new(0.45, 0.16, 0.45) } else { tree.scale };
-        if tf.scale.distance_squared(target) > 1e-6 {
-            tf.scale = tf.scale.lerp(target, k);
+        // the camera looks down from the +z side, so only trees a little way
+        // in front of the robot (towards the camera) can cover it
+        // ...and so can trees right in front of the lens, which fill the screen
+        let covering = dz > 0.8 && dz < 11.0 && dx.abs() < 1.6 + 0.16 * dz;
+        let looming = dz >= 11.0 && dz < 19.0 && dx.abs() < 6.5;
+        let blocking = r.x > EXIT_X - 3.0 && (covering || looming);
+        let want = if blocking { &mats.ghost } else { &mats.solid };
+        if mat.0 != *want {
+            mat.0 = want.clone();
+        }
+    }
+}
+
+/// Height of the pond's surface.
+const WATER_Y: f32 = POND_LEVEL - 0.19;
+
+/// A ring spreading over the pond, or a droplet thrown up by a splash.
+#[derive(Component)]
+pub struct Ripple {
+    age: f32,
+    life: f32,
+    /// Ring radius at birth and at the end of its life.
+    radius: (f32, f32),
+    /// Droplets only: current velocity.
+    velocity: Option<Vec3>,
+    material: Handle<StandardMaterial>,
+}
+
+#[derive(Resource)]
+pub struct RippleMeshes {
+    ring: Handle<Mesh>,
+    drop: Handle<Mesh>,
+}
+
+fn in_pond(p: Vec2, y: f32) -> bool {
+    p.distance(POND) < POND_R && terrain().height(p) < WATER_Y - 0.03 && y < WATER_Y + 0.05
+}
+
+/// Rings spread out from the robot while it is in the pond: a steady trail
+/// when it drives, a slow pulse when it sits still, and a splash on the way in.
+pub fn pond_ripples(
+    time: Res<Time>,
+    mut commands: Commands,
+    meshes: Option<Res<RippleMeshes>>,
+    mut materials: ResMut<Assets<StandardMaterial>>,
+    robot: Single<(&crate::robot::Robot, &Transform), Without<Ripple>>,
+    mut ripples: Query<(Entity, &mut Ripple, &mut Transform)>,
+    mut was_in: Local<bool>,
+    mut until_next: Local<f32>,
+) {
+    let Some(meshes) = meshes else { return };
+    let dt = time.delta_secs().min(0.05);
+    let (robot, rtf) = *robot;
+    let p = Vec2::new(rtf.translation.x, rtf.translation.z);
+    let speed = robot.velocity.length();
+    let wet = in_pond(p, robot.y);
+
+    let mut spawn = |commands: &mut Commands, at: Vec2, radius: (f32, f32), life: f32, velocity: Option<Vec3>| {
+        let material = materials.add(StandardMaterial {
+            base_color: Color::srgba(0.93, 0.98, 1.0, 0.6),
+            alpha_mode: AlphaMode::Blend,
+            unlit: true,
+            // drawn after the water, which is see-through too
+            depth_bias: 200.0,
+            ..default()
+        });
+        let mesh = if velocity.is_some() { meshes.drop.clone() } else { meshes.ring.clone() };
+        commands.spawn((
+            Mesh3d(mesh),
+            MeshMaterial3d(material.clone()),
+            Transform::from_xyz(at.x, WATER_Y + 0.012, at.y).with_scale(Vec3::new(radius.0, 1.0, radius.0)),
+            NotShadowCaster,
+            Ripple { age: 0.0, life, radius, velocity, material },
+        ));
+    };
+
+    if wet {
+        if !*was_in {
+            // splash: two quick rings and a spray of droplets
+            spawn(&mut commands, p, (0.8, 3.2), 1.3, None);
+            spawn(&mut commands, p, (0.6, 4.6), 2.0, None);
+            let hit = speed.max(1.5);
+            for i in 0..14 {
+                let a = i as f32 / 14.0 * TAU + p.x;
+                let out = Vec2::from_angle(a) * (0.9 + 0.5 * hash(i, 7));
+                let v = Vec3::new(out.x * 1.2, 2.6 + 1.4 * hash(i, 3), out.y * 1.2) * (hit / 3.5).min(1.2)
+                    + Vec3::new(robot.velocity.x, 0.0, robot.velocity.y) * 0.5;
+                spawn(&mut commands, p + out * 0.5, (1.0, 1.0), 1.5, Some(v));
+            }
+            *until_next = 0.2;
+        }
+        *until_next -= dt;
+        if *until_next <= 0.0 {
+            if speed > 0.4 {
+                spawn(&mut commands, p, (0.65, 2.0 + 0.25 * speed), 1.6, None);
+                *until_next = 0.24;
+            } else {
+                spawn(&mut commands, p, (0.65, 1.8), 2.2, None);
+                *until_next = 1.1;
+            }
+        }
+    }
+    *was_in = wet;
+
+    for (e, mut r, mut tf) in &mut ripples {
+        r.age += dt;
+        let t = r.age / r.life;
+        let landed = r.velocity.is_some() && tf.translation.y < WATER_Y;
+        if t >= 1.0 || landed {
+            commands.entity(e).despawn();
+            materials.remove(&r.material);
+            continue;
+        }
+        if let Some(v) = r.velocity.as_mut() {
+            v.y -= 12.0 * dt;
+            tf.translation += *v * dt;
+        } else {
+            // spread fast at first, then slow down
+            let grow = 1.0 - (1.0 - t) * (1.0 - t);
+            let radius = r.radius.0 + (r.radius.1 - r.radius.0) * grow;
+            tf.scale = Vec3::new(radius, 1.0, radius);
+            if let Some(mut m) = materials.get_mut(&r.material) {
+                m.base_color.set_alpha(0.6 * (1.0 - t));
+            }
         }
     }
 }
@@ -460,12 +585,27 @@ pub fn build(b: &mut Builder) {
         None,
         Cylinder::new(POND_R, 0.02),
         &water,
-        Transform::from_xyz(POND.x, POND_LEVEL - 0.2, POND.y),
+        Transform::from_xyz(POND.x, WATER_Y - 0.01, POND.y),
     );
     b.commands.entity(e).insert(NotShadowCaster);
 
+    // ripples: a thin flat ring of radius 1 (scaled as it spreads) and a droplet
+    let ring = b.meshes.add(Mesh::from(Torus::new(0.955, 1.0)).scaled_by(Vec3::new(1.0, 0.15, 1.0)));
+    let drop = b.meshes.add(Sphere::new(0.085).mesh().ico(1).expect("valid icosphere"));
+    b.commands.insert_resource(RippleMeshes { ring, drop });
+
     // One material for all the vertex-coloured props.
     let paint = b.mat(Color::WHITE, 0.9, 0.0);
+    let ghost = b.materials.add(StandardMaterial {
+        base_color: Color::srgba(1.0, 1.0, 1.0, 0.22),
+        alpha_mode: AlphaMode::Blend,
+        perceptual_roughness: 0.9,
+        ..default()
+    });
+    b.commands.insert_resource(TreeMats {
+        solid: paint.clone(),
+        ghost,
+    });
     let rock_mat = b.mat(Color::srgb(0.66, 0.68, 0.70), 0.95, 0.0);
     let rock_mat2 = b.mat(Color::srgb(0.76, 0.74, 0.70), 0.95, 0.0);
 
@@ -506,14 +646,17 @@ pub fn build(b: &mut Builder) {
         };
         let s = 0.85 + r[2] * 0.6;
         let scale = Vec3::new(s, s * (0.9 + r[0] * 0.3), s);
-        b.commands.spawn((
+        let mut e = b.commands.spawn((
             Mesh3d(trees[kind].clone()),
             MeshMaterial3d(paint.clone()),
             Transform::from_xyz(p.x, y(p) - 0.05, p.y)
                 .with_rotation(Quat::from_rotation_y(r[1] * TAU))
                 .with_scale(scale),
-            Tree { scale },
         ));
+        // only trees in the yard can get between the camera and the robot
+        if inside {
+            e.insert(Tree);
+        }
         if inside {
             b.block(p, Vec2::splat(0.22 * s));
         }
@@ -686,8 +829,9 @@ pub fn build(b: &mut Builder) {
     let apron_x = EXIT_X + 2.6;
     b.cube(
         None,
-        Vec3::new(apron_x - EXIT_X + 0.3, 0.3, z1 - z0),
-        Vec3::new((EXIT_X + apron_x) / 2.0 - 0.15, -0.15, (z0 + z1) / 2.0),
+        // starts where the loading bay's floor slab ends, so the two don't overlap
+        Vec3::new(apron_x - EXIT_X - 0.3, 0.3, z1 - z0),
+        Vec3::new((EXIT_X + apron_x) / 2.0 + 0.15, -0.15, (z0 + z1) / 2.0),
         &concrete,
     );
     b.ground.push(Surface::Flat {
@@ -798,14 +942,16 @@ pub fn exit_wall(b: &mut Builder, wall: &Handle<StandardMaterial>, trim: &Handle
     b.commands.entity(e).insert(NotShadowCaster);
     // hazard-striped door frame
     let n = 9;
-    for z in [d0 - 0.09, d1 + 0.09] {
+    // (the frame pokes 2 cm into the opening so that no face of it lies in
+    // the same plane as the wall's cut edges, which would flicker)
+    for z in [d0 - 0.07, d1 + 0.07] {
         for i in 0..n {
             let h = (EXIT_H + 0.18) / n as f32;
             let m = if i % 2 == 0 { &yellow } else { &dark };
             b.cube(None, Vec3::new(0.46, h, 0.18), Vec3::new(x, (i as f32 + 0.5) * h, z), m);
         }
     }
-    b.cube(None, Vec3::new(0.46, 0.18, d1 - d0 + 0.36), Vec3::new(x, EXIT_H + 0.09, (d0 + d1) / 2.0), &yellow);
+    b.cube(None, Vec3::new(0.47, 0.18, d1 - d0 + 0.3), Vec3::new(x, EXIT_H + 0.07, (d0 + d1) / 2.0), &yellow);
     // the rolled-up shutter above the opening, and its guide rails
     b.cube(None, Vec3::new(0.2, 0.5, d1 - d0 + 0.3), Vec3::new(x + 0.25, EXIT_H + 0.4, (d0 + d1) / 2.0), &steel);
     for i in 0..3 {

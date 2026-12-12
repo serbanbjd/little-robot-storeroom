@@ -42,9 +42,10 @@ The yard is about 77 by 70 metres, fenced all round. You can drive anywhere in i
 - Hills slow the robot on the way up and speed it up on the way down. The dirt
   paths are 20% faster than grass.
 - Trees and rocks are solid. Bushes, flowers and grass are not. The flat grey
-  stepping stones can be jumped onto, and the pond is shallow enough to drive through.
-- The camera follows the robot outside. Trees that would block the view shrink out
-  of the way and grow back afterwards.
+  stepping stones can be jumped onto, and the pond is shallow enough to drive through:
+  the robot makes a splash going in and leaves ripples behind it.
+- The camera follows the robot outside. Trees that would hide the robot turn
+  see-through until it has passed.
 - Distance fog fades the far hills into the sky and hides the edge of the world.
 
 ![The pond](docs/pond.png)
@@ -66,7 +67,9 @@ On Linux you may need the usual Bevy system packages, e.g. on Ubuntu:
 
 | Key | Action |
 | --- | --- |
-| W A S D / arrow keys | Drive |
+| W / Up | Drive forward |
+| S / Down | Reverse |
+| A D / Left Right | Steer (also turns on the spot; flips in reverse, like a car) |
 | Space | Jump |
 | Left Shift | Boost |
 | F | Toggle headlights |
@@ -118,7 +121,7 @@ lands.
   (`WAREHOUSE_SCREENSHOT_FRAME=n` picks the frame).
 - `WAREHOUSE_START=x,z` sets where the robot starts, e.g. `11,-2.7` is at the foot of the ramp.
 - `WAREHOUSE_AUTOPILOT` presses keys on a frame schedule, e.g.
-  `5:+D,90:+S,90:-D,140:+Space` (`=1` runs a short default route).
+  `5:+W,40:+D,60:-D,140:+Space` (`=1` runs a short default route).
   Add `WAREHOUSE_TRACE=1` to log the robot's position every frame.
 - `WAREHOUSE_GOTO="x,z;x,z;..."` drives through a list of waypoints instead
   (`WAREHOUSE_GOTO_BOOST=1` holds Shift), e.g. run 2 end to end:

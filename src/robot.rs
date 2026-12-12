@@ -12,6 +12,10 @@ pub const SCALE: f32 = 1.35;
 const RADIUS: f32 = 0.42 * SCALE;
 const MAX_SPEED: f32 = 3.2;
 const ACCEL: f32 = 12.0;
+/// How fast the robot turns, in radians per second.
+const TURN_RATE: f32 = 2.6;
+/// Top speed in reverse, as a fraction of forward speed.
+const REVERSE: f32 = 0.6;
 /// How much steering you keep while in the air.
 const AIR_CONTROL: f32 = 0.6;
 const WHEEL_R: f32 = 0.09;
@@ -194,23 +198,26 @@ pub fn drive(
     mut q: Query<(&mut Robot, &mut Transform)>,
 ) {
     let dt = time.delta_secs().min(0.05);
-    let mut input = Vec2::ZERO;
+    // W/S: forward and reverse. A/D: steer left and right.
+    let mut throttle = 0.0;
+    let mut steer = 0.0;
     if keys.any_pressed([KeyCode::KeyW, KeyCode::ArrowUp]) {
-        input.y -= 1.0;
+        throttle += 1.0;
     }
     if keys.any_pressed([KeyCode::KeyS, KeyCode::ArrowDown]) {
-        input.y += 1.0;
+        throttle -= 1.0;
     }
     if keys.any_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]) {
-        input.x -= 1.0;
+        steer += 1.0;
     }
     if keys.any_pressed([KeyCode::KeyD, KeyCode::ArrowRight]) {
-        input.x += 1.0;
+        steer -= 1.0;
     }
     let boost = if keys.pressed(KeyCode::ShiftLeft) { 1.6 } else { 1.0 };
     let mut jump = keys.just_pressed(KeyCode::Space);
     if lock.0 {
-        input = Vec2::ZERO;
+        throttle = 0.0;
+        steer = 0.0;
         jump = false;
     }
 
@@ -219,12 +226,20 @@ pub fn drive(
 
         // --- horizontal ---
         let cur = Vec2::new(tf.translation.x, tf.translation.z);
-        let dir = input.normalize_or_zero();
+        // --- steering ---
+        // Turns on the spot too. In reverse the steering flips, like a car,
+        // so the back of the robot goes the way you press.
+        let control = if r.grounded { 1.0 } else { AIR_CONTROL };
+        let flip = if throttle < 0.0 { -1.0 } else { 1.0 };
+        r.yaw += steer * flip * TURN_RATE * control * dt;
+        let forward = Vec2::new(r.yaw.sin(), r.yaw.cos());
+
+        let dir = forward * throttle;
         // outdoors, hills and paths change the top speed
         let terrain = if r.grounded { outdoor::speed_factor(cur, dir) } else { 1.0 };
-        let target = dir * MAX_SPEED * boost * terrain;
+        let gear = if throttle < 0.0 { REVERSE } else { 1.0 };
+        let target = dir * MAX_SPEED * boost * terrain * gear;
         let dv = target - r.velocity;
-        let control = if r.grounded { 1.0 } else { AIR_CONTROL };
         let step = ACCEL * control * dt;
         r.velocity += if dv.length() > step { dv.normalize() * step } else { dv };
 
@@ -275,14 +290,6 @@ pub fn drive(
                     r.tilt = Quat::from_axis_angle(right, -(impact / 25.0).min(0.35)) * r.tilt;
                 }
             }
-        }
-
-        // --- facing ---
-        if r.velocity.length() > 0.2 && (r.grounded || input != Vec2::ZERO) {
-            let want = r.velocity.x.atan2(r.velocity.y);
-            let diff = (want - r.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
-                - std::f32::consts::PI;
-            r.yaw += diff * (10.0 * dt).min(1.0);
         }
 
         // --- tilt ---
@@ -348,6 +355,7 @@ fn edge_tilt(ground: &Ground, p: Vec2, y: f32, yaw: f32) -> (Vec3, f32, Vec3) {
     const HALF: Vec2 = Vec2::new(0.45, 0.4); // footprint half-size (local x, z)
     const N: i32 = 6;
     let rot = Quat::from_rotation_y(yaw);
+    let base = outdoor::base_height(p);
     let mut unsupported = 0;
     let mut dir = Vec3::ZERO;
     let mut lowest = y;
@@ -359,7 +367,11 @@ fn edge_tilt(ground: &Ground, p: Vec2, y: f32, yaw: f32) -> (Vec3, f32, Vec3) {
                 -HALF.y + 2.0 * HALF.y * iz as f32 / (N - 1) as f32,
             );
             let w = rot * local;
-            let h = ground.height_at_below(p + Vec2::new(w.x, w.z), y + STEP_UP);
+            let q = p + Vec2::new(w.x, w.z);
+            // Measure the drop against the lie of the land, so that a hillside
+            // (lower on one side, but still ground) doesn't count as an edge.
+            let slope = outdoor::base_height(q) - base;
+            let h = ground.height_at_below(q, y + STEP_UP + slope.max(0.0)) - slope;
             if h < y - SNAP_DOWN {
                 unsupported += 1;
                 dir += w;
@@ -465,9 +477,10 @@ fn animate_robot(
 ) {
     let speed = robot.velocity.length();
     let dt = time.delta_secs();
-    // wheels spin with ground speed (and keep spinning freely in the air)
+    // wheels spin with ground speed, backwards in reverse (and keep spinning freely in the air)
+    let rolling = robot.velocity.dot(Vec2::new(robot.yaw.sin(), robot.yaw.cos()));
     for mut w in &mut wheels {
-        w.rotate_local_x(speed * dt / (WHEEL_R * SCALE));
+        w.rotate_local_x(rolling * dt / (WHEEL_R * SCALE));
     }
     let t = time.elapsed_secs();
     let moving = (speed / MAX_SPEED).min(1.0);

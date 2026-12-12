@@ -44,7 +44,7 @@ impl Plugin for ScenePlugin {
                 ..default()
             })
             .add_systems(Startup, setup_room)
-            .add_systems(Update, (tick_clock, crate::outdoor::duck_trees));
+            .add_systems(Update, (tick_clock, crate::outdoor::ghost_trees, crate::outdoor::pond_ripples.after(crate::robot::drive)));
     }
 }
 
@@ -529,13 +529,14 @@ fn shared_wall(b: &mut Builder, wall: &Handle<StandardMaterial>, trim: &Handle<S
     );
     b.commands.entity(e).insert(NotShadowCaster);
     // door frame
-    for z in [d0 - 0.08, d1 + 0.08] {
+    // (2 cm into the opening, so it never shares a plane with the wall's cut edges)
+    for z in [d0 - 0.06, d1 + 0.06] {
         b.cube(None, Vec3::new(0.5, DOOR_H + 0.16, 0.16), Vec3::new(x, (DOOR_H + 0.16) / 2.0, z), trim);
     }
     b.cube(
         None,
         Vec3::new(0.5, 0.16, d1 - d0 + 0.32),
-        Vec3::new(x, DOOR_H + 0.08, (d0 + d1) / 2.0),
+        Vec3::new(x, DOOR_H + 0.06, (d0 + d1) / 2.0),
         trim,
     );
     // skirting on both sides of the shared wall
