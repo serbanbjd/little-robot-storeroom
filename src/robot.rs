@@ -1,7 +1,12 @@
-//! The little cardboard robot the player drives around, with a bit of
+//! The little cardboard robots the players drive around, with a bit of
 //! home-made physics: gravity, ramps, falling off ledges and jumping.
+//!
+//! A robot never looks at the keyboard or a controller itself. It only reads
+//! its `PlayerInput` (see `players.rs`), so the same code can drive a robot
+//! from a local device now and from inputs sent over the network later.
 
 use crate::build::{Builder, Ground, Obstacles};
+use crate::players::{Player, PlayerInput};
 use crate::textures::Textures;
 use crate::outdoor::{self, YARD_MAX, YARD_MIN};
 use crate::scene::{Pushable, HALF_W};
@@ -9,7 +14,7 @@ use bevy::prelude::*;
 use std::f32::consts::FRAC_PI_2;
 
 pub const SCALE: f32 = 1.35;
-const RADIUS: f32 = 0.42 * SCALE;
+pub const RADIUS: f32 = 0.42 * SCALE;
 const MAX_SPEED: f32 = 3.2;
 const ACCEL: f32 = 12.0;
 /// How fast the robot turns, in radians per second.
@@ -61,6 +66,20 @@ pub struct StartPos {
 #[derive(Resource, Default)]
 pub struct InputLock(pub bool);
 
+impl StartPos {
+    /// Where player `id` lines up: player two starts beside player one.
+    pub fn for_player(self, id: u8, obstacles: &Obstacles) -> StartPos {
+        let right = Vec2::new(self.yaw.cos(), -self.yaw.sin());
+        let pos = resolve(self.pos + right * 1.3 * id as f32, RADIUS, &obstacles.0);
+        StartPos { pos, yaw: self.yaw }
+    }
+}
+
+/// A robot whose player is leaving; it is removed at the end of the frame, once
+/// everything else has had a chance to let go of it.
+#[derive(Component)]
+pub struct Leaving;
+
 impl Robot {
     /// Put the robot back at the start, at rest.
     pub fn reset(&mut self, tf: &mut Transform, start: StartPos) {
@@ -79,35 +98,31 @@ struct Wheel;
 #[derive(Component)]
 pub struct Chassis;
 
+/// A robot's headlight, and the robot it belongs to.
 #[derive(Component)]
-struct Headlight;
+struct Headlight(Entity);
 
 pub struct RobotPlugin;
 
 impl Plugin for RobotPlugin {
     fn build(&self, app: &mut App) {
         app.init_resource::<InputLock>()
-            .add_systems(Startup, spawn_robot)
+            .add_systems(Startup, spawn_first_robot)
             .add_systems(
                 Update,
-                (drive, (push_props, animate_robot, toggle_headlights)).chain(),
-            );
+                (drive, bump_robots, (push_props, animate_robot, toggle_headlights)).chain(),
+            )
+            .add_systems(PostUpdate, remove_leavers);
     }
 }
 
-fn spawn_robot(
+fn spawn_first_robot(
     mut commands: Commands,
     mut meshes: ResMut<Assets<Mesh>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
     tex: Res<Textures>,
 ) {
     let mut b = Builder::new(&mut commands, &mut meshes, &mut materials, &tex);
-    let t = b.tex.clone();
-    let tan = b.textured(Color::srgb(0.92, 0.73, 0.50), &t.cardboard, Vec2::ONE, 0.85, 0.0);
-    let seam = b.mat(Color::srgb(0.66, 0.50, 0.32), 0.9, 0.0);
-    let rubber = b.mat(Color::srgb(0.07, 0.07, 0.08), 0.7, 0.0);
-    let eye = b.glow(Color::srgb(1.0, 0.98, 0.92), 8.0);
-
     // `WAREHOUSE_START=x,z` overrides where the robot starts.
     let start = std::env::var("WAREHOUSE_START")
         .ok()
@@ -118,16 +133,39 @@ fn spawn_robot(
         .unwrap_or(Vec2::new(-2.4, 1.0));
     let yaw = 0.35;
     b.commands.insert_resource(StartPos { pos: start, yaw });
+    spawn_robot(&mut b, Player { id: 0 }, start, 0.0, yaw);
+}
+
+/// Build a robot for `player` at (x, z) = `pos`, `y` above the floor. Player
+/// one is plain cardboard; player two is painted blue so you can tell them apart.
+pub fn spawn_robot(b: &mut Builder, player: Player, pos: Vec2, y: f32, yaw: f32) -> Entity {
+    let t = b.tex.clone();
+    let (body, trim) = match player.id {
+        0 => (Color::srgb(0.92, 0.73, 0.50), Color::srgb(0.66, 0.50, 0.32)),
+        _ => (Color::srgb(0.42, 0.68, 0.95), Color::srgb(0.22, 0.40, 0.66)),
+    };
+    let tan = b.textured(body, &t.cardboard, Vec2::ONE, 0.85, 0.0);
+    let seam = b.mat(trim, 0.9, 0.0);
+    let rubber = b.mat(Color::srgb(0.07, 0.07, 0.08), 0.7, 0.0);
+    let eye = b.glow(Color::srgb(1.0, 0.98, 0.92), 8.0);
+
     let root = b.group(
         None,
-        Transform::from_xyz(start.x, 0.0, start.y)
+        Transform::from_xyz(pos.x, y, pos.y)
             .with_rotation(Quat::from_rotation_y(yaw))
             .with_scale(Vec3::splat(SCALE)),
     );
-    b.commands.entity(root).insert(Robot {
-        yaw,
-        ..default()
-    });
+    b.commands.entity(root).insert((
+        Robot {
+            yaw,
+            y,
+            // dropped in from above: let it fall onto whatever is below
+            grounded: y <= 0.0,
+            ..default()
+        },
+        player,
+        PlayerInput::default(),
+    ));
 
     // body (local +Z is forward)
     let chassis = b.group(Some(root), Transform::from_xyz(0.0, 0.0, 0.0));
@@ -166,7 +204,7 @@ fn spawn_robot(
             },
             Transform::from_xyz(0.0, 0.47, 0.36)
                 .looking_at(Vec3::new(0.0, 0.0, 3.0), Vec3::Y),
-            Headlight,
+            Headlight(root),
             ChildOf(chassis),
         ))
         .id();
@@ -187,41 +225,24 @@ fn spawn_robot(
             b.cube(Some(hub), Vec3::new(0.075, 0.03, 0.12), Vec3::ZERO, &seam);
         }
     }
+    root
 }
 
 pub fn drive(
     time: Res<Time>,
-    keys: Res<ButtonInput<KeyCode>>,
     lock: Res<InputLock>,
     obstacles: Res<Obstacles>,
     ground: Res<Ground>,
-    mut q: Query<(&mut Robot, &mut Transform)>,
+    mut q: Query<(&mut Robot, &mut Transform, &PlayerInput)>,
 ) {
     let dt = time.delta_secs().min(0.05);
-    // W/S: forward and reverse. A/D: steer left and right.
-    let mut throttle = 0.0;
-    let mut steer = 0.0;
-    if keys.any_pressed([KeyCode::KeyW, KeyCode::ArrowUp]) {
-        throttle += 1.0;
-    }
-    if keys.any_pressed([KeyCode::KeyS, KeyCode::ArrowDown]) {
-        throttle -= 1.0;
-    }
-    if keys.any_pressed([KeyCode::KeyA, KeyCode::ArrowLeft]) {
-        steer += 1.0;
-    }
-    if keys.any_pressed([KeyCode::KeyD, KeyCode::ArrowRight]) {
-        steer -= 1.0;
-    }
-    let boost = if keys.pressed(KeyCode::ShiftLeft) { 1.6 } else { 1.0 };
-    let mut jump = keys.just_pressed(KeyCode::Space);
-    if lock.0 {
-        throttle = 0.0;
-        steer = 0.0;
-        jump = false;
-    }
 
-    for (mut robot, mut tf) in &mut q {
+    for (mut robot, mut tf, input) in &mut q {
+        // throttle: forward and reverse. steer: left (+) and right (-).
+        let (throttle, steer, mut jump) = (input.throttle, input.steer, input.jump);
+        let boost = if input.boost { 1.6 } else { 1.0 };
+        let (throttle, steer) = if lock.0 { (0.0, 0.0) } else { (throttle, steer) };
+        jump &= !lock.0;
         let r = &mut *robot;
 
         // --- horizontal ---
@@ -237,8 +258,9 @@ pub fn drive(
         let dir = forward * throttle;
         // outdoors, hills and paths change the top speed
         let terrain = if r.grounded { outdoor::speed_factor(cur, dir) } else { 1.0 };
-        let gear = if throttle < 0.0 { REVERSE } else { 1.0 };
-        let target = dir * MAX_SPEED * boost * terrain * gear;
+        // a half-pressed trigger reverses slowly, so cap rather than scale
+        let top = MAX_SPEED * boost * terrain;
+        let target = if throttle < 0.0 { dir.clamp_length_max(REVERSE) * top } else { dir * top };
         let dv = target - r.velocity;
         let step = ACCEL * control * dt;
         r.velocity += if dv.length() > step { dv.normalize() * step } else { dv };
@@ -408,7 +430,7 @@ fn ground_normal(ground: &Ground, p: Vec2, y: f32) -> Vec3 {
 }
 
 /// Keep a circle out of every obstacle box (walls and fences included).
-fn resolve(mut p: Vec2, r: f32, boxes: &[(Vec2, Vec2)]) -> Vec2 {
+pub fn resolve(mut p: Vec2, r: f32, boxes: &[(Vec2, Vec2)]) -> Vec2 {
     for _ in 0..2 {
         for (min, max) in boxes {
             let closest = p.clamp(*min, *max);
@@ -440,53 +462,83 @@ fn resolve(mut p: Vec2, r: f32, boxes: &[(Vec2, Vec2)]) -> Vec2 {
     p
 }
 
+/// Two robots can't share a spot: push them apart when they bump.
+fn bump_robots(obstacles: Res<Obstacles>, mut q: Query<(&Robot, &mut Transform)>) {
+    let mut pairs = q.iter_combinations_mut();
+    while let Some([(ra, mut ta), (rb, mut tb)]) = pairs.fetch_next() {
+        if (ra.y - rb.y).abs() > 0.8 {
+            continue; // one is jumping over, or up on a ledge above, the other
+        }
+        let a = Vec2::new(ta.translation.x, ta.translation.z);
+        let b = Vec2::new(tb.translation.x, tb.translation.z);
+        let d = b - a;
+        let overlap = 2.0 * RADIUS - d.length();
+        if overlap <= 0.0 {
+            continue;
+        }
+        let n = if d.length() > 1e-4 { d.normalize() } else { Vec2::X };
+        let a = resolve(a - n * overlap / 2.0, RADIUS, &obstacles.0);
+        let b = resolve(b + n * overlap / 2.0, RADIUS, &obstacles.0);
+        (ta.translation.x, ta.translation.z) = (a.x, a.y);
+        (tb.translation.x, tb.translation.z) = (b.x, b.y);
+    }
+}
+
+fn remove_leavers(mut commands: Commands, q: Query<Entity, With<Leaving>>) {
+    for e in &q {
+        commands.entity(e).despawn();
+    }
+}
+
 fn push_props(
     time: Res<Time>,
     obstacles: Res<Obstacles>,
-    robot: Single<(&Robot, &Transform), Without<Pushable>>,
+    robots: Query<(&Robot, &Transform), Without<Pushable>>,
     mut props: Query<(&Pushable, &mut Transform)>,
 ) {
-    let (robot, rtf) = *robot;
-    if robot.y > 0.3 {
-        return; // flying over / standing above the props
-    }
-    let rp = Vec2::new(rtf.translation.x, rtf.translation.z);
     let dt = time.delta_secs().min(0.05);
-    for (prop, mut tf) in &mut props {
-        let pp = Vec2::new(tf.translation.x, tf.translation.z);
-        let d = pp - rp;
-        let min = RADIUS + prop.radius;
-        if d.length() < min && d.length() > 1e-4 {
-            let n = d.normalize();
-            let target = rp + n * min;
-            let new = resolve(target, prop.radius, &obstacles.0);
-            tf.translation.x = new.x;
-            tf.translation.z = new.y;
-            // spin a little depending on how hard we hit it
-            let side = n.perp_dot(robot.velocity);
-            tf.rotate_y(side * dt * 1.5);
+    for (robot, rtf) in &robots {
+        if robot.y > 0.3 {
+            continue; // flying over / standing above the props
+        }
+        let rp = Vec2::new(rtf.translation.x, rtf.translation.z);
+        for (prop, mut tf) in &mut props {
+            let pp = Vec2::new(tf.translation.x, tf.translation.z);
+            let d = pp - rp;
+            let min = RADIUS + prop.radius;
+            if d.length() < min && d.length() > 1e-4 {
+                let n = d.normalize();
+                let target = rp + n * min;
+                let new = resolve(target, prop.radius, &obstacles.0);
+                tf.translation.x = new.x;
+                tf.translation.z = new.y;
+                // spin a little depending on how hard we hit it
+                let side = n.perp_dot(robot.velocity);
+                tf.rotate_y(side * dt * 1.5);
+            }
         }
     }
 }
 
 fn animate_robot(
     time: Res<Time>,
-    robot: Single<&Robot>,
-    mut wheels: Query<&mut Transform, (With<Wheel>, Without<Chassis>)>,
-    mut chassis: Query<&mut Transform, (With<Chassis>, Without<Wheel>)>,
+    robots: Query<&Robot>,
+    mut wheels: Query<(&mut Transform, &ChildOf), (With<Wheel>, Without<Chassis>)>,
+    mut chassis: Query<(&mut Transform, &ChildOf), (With<Chassis>, Without<Wheel>)>,
 ) {
-    let speed = robot.velocity.length();
     let dt = time.delta_secs();
+    let t = time.elapsed_secs();
     // wheels spin with ground speed, backwards in reverse (and keep spinning freely in the air)
-    let rolling = robot.velocity.dot(Vec2::new(robot.yaw.sin(), robot.yaw.cos()));
-    for mut w in &mut wheels {
+    for (mut w, parent) in &mut wheels {
+        let Ok(robot) = robots.get(parent.parent()) else { continue };
+        let rolling = robot.velocity.dot(Vec2::new(robot.yaw.sin(), robot.yaw.cos()));
         w.rotate_local_x(rolling * dt / (WHEEL_R * SCALE));
     }
-    let t = time.elapsed_secs();
-    let moving = (speed / MAX_SPEED).min(1.0);
-    // landing squash: a damped wobble
-    let s = robot.squash * (-6.0 * robot.since_land).exp() * (22.0 * robot.since_land).cos();
-    for mut c in &mut chassis {
+    for (mut c, parent) in &mut chassis {
+        let Ok(robot) = robots.get(parent.parent()) else { continue };
+        let moving = (robot.velocity.length() / MAX_SPEED).min(1.0);
+        // landing squash: a damped wobble
+        let s = robot.squash * (-6.0 * robot.since_land).exp() * (22.0 * robot.since_land).cos();
         let bob = if robot.grounded {
             (t * 18.0).sin() * 0.012 * moving + (t * 2.0).sin() * 0.006
         } else {
@@ -499,9 +551,9 @@ fn animate_robot(
     }
 }
 
-fn toggle_headlights(keys: Res<ButtonInput<KeyCode>>, mut q: Query<&mut Visibility, With<Headlight>>) {
-    if keys.just_pressed(KeyCode::KeyF) {
-        for mut v in &mut q {
+fn toggle_headlights(players: Query<&PlayerInput>, mut q: Query<(&Headlight, &mut Visibility)>) {
+    for (light, mut v) in &mut q {
+        if players.get(light.0).is_ok_and(|input| input.headlights) {
             *v = match *v {
                 Visibility::Hidden => Visibility::Inherited,
                 _ => Visibility::Hidden,

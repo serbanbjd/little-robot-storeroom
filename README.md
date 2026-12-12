@@ -33,6 +33,26 @@ The clock starts when you first move. Press R at any time to start the run over,
 and N after a delivery to move on to the next one. Best times are kept while the
 game is open.
 
+## Two players
+
+A second player can drop in at any time, on the same screen:
+
+- **Enter** joins on the arrow keys (two players on one keyboard).
+- **Start** on a controller joins with that controller.
+
+Player two's robot is blue and lands beside player one. Backspace (or Select on
+the controller) takes player two out again.
+
+The delivery runs become co-op. There is one parcel and one clock: either robot
+can grab the parcel and either can deliver it. Bump into the robot carrying the
+parcel and it hops across to you, so you can run it as a relay (one robot waits at
+the top of the ramp, or out in the yard). The robots are solid to each other.
+
+![Two robots in the storeroom](docs/coop.png)
+
+Everyone shares one camera. It looks at the middle of the robots and pulls back
+as far as it needs to keep both in view.
+
 ## The yard
 
 The yard is about 77 by 70 metres, fenced all round. You can drive anywhere in it:
@@ -65,14 +85,21 @@ On Linux you may need the usual Bevy system packages, e.g. on Ubuntu:
 
 ## Controls
 
+| Action | Player 1 | Player 2, keyboard | Controller |
+| --- | --- | --- | --- |
+| Drive forward | W | Up | Right trigger, or stick / d-pad up |
+| Reverse | S | Down | Left trigger, or stick / d-pad down |
+| Steer (also turns on the spot; flips in reverse, like a car) | A D | Left Right | Left stick or d-pad |
+| Jump | Space | Right Shift | A (bottom button) |
+| Boost | Left Shift | Enter | X (left button) or a bumper |
+| Toggle headlights | F | / | Y (top button) |
+| Join / leave | | Enter / Backspace | Start / Select |
+
+While playing alone, player one can also use the arrow keys (Right Shift jumps)
+or a controller.
+
 | Key | Action |
 | --- | --- |
-| W / Up | Drive forward |
-| S / Down | Reverse |
-| A D / Left Right | Steer (also turns on the spot; flips in reverse, like a car) |
-| Space | Jump |
-| Left Shift | Boost |
-| F | Toggle headlights |
 | R | Restart the run |
 | N | Next run (after a delivery) |
 | 1 / 2 | Start delivery run 1 / 2 |
@@ -111,7 +138,10 @@ lands.
 - `src/room2.rs`: the loading bay (ramp, platform, crates)
 - `src/outdoor.rs`: the yard (terrain, paths, pond, trees, rocks, fence, the door outside)
 - `src/delivery.rs`: the delivery runs and free roam (parcel, pads, clock, HUD, win and restart)
-- `src/robot.rs`: the robot, driving, jumping, falling, collisions and prop pushing
+- `src/players.rs`: who is playing: joining and leaving, and turning keys and controllers
+  into each player's `PlayerInput` (the only thing the driving code reads, which is
+  what online play would send over the network later)
+- `src/robot.rs`: the robots, driving, jumping, falling, collisions and prop pushing
 - `src/textures.rs`: textures generated at startup
 - `src/build.rs`: helpers for building things from primitives, plus the obstacle and ground-height data
 
@@ -126,5 +156,9 @@ lands.
 - `WAREHOUSE_GOTO="x,z;x,z;..."` drives through a list of waypoints instead
   (`WAREHOUSE_GOTO_BOOST=1` holds Shift), e.g. run 2 end to end:
   `WAREHOUSE_RUN=2 WAREHOUSE_GOTO="19.6,2.6;30,2.6;38,4;48,0;58,-6;68,-10;78,-13;84,-13.7"`.
+- `WAREHOUSE_PLAYERS=2` starts with player two in the game on the arrow keys.
+  `WAREHOUSE_GOTO2` is `WAREHOUSE_GOTO` for player two, and the autopilot also knows
+  the keys `Up Down Left Right RShift Enter Backspace`. A relay on run 2:
+  `WAREHOUSE_PLAYERS=2 WAREHOUSE_RUN=2 WAREHOUSE_GOTO="19.6,2.6" WAREHOUSE_GOTO2="19.6,2.6;30,2.6;38,4;48,0;58,-6;68,-10;78,-13;84,-13.7"`.
 - `WAREHOUSE_RUN=2` starts on delivery run 2 (`3` for free roam).
 - `WAREHOUSE_TIME_LIMIT=n` changes the delivery time limit (seconds).

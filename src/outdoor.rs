@@ -424,19 +424,24 @@ pub struct TreeMats {
 /// solid again once the robot has moved on. They never change size or shape.
 pub fn ghost_trees(
     mats: Option<Res<TreeMats>>,
-    robot: Single<&Transform, With<crate::robot::Robot>>,
+    robots: Query<&Transform, With<crate::robot::Robot>>,
+    cam: Single<&Transform, With<Camera3d>>,
     mut trees: Query<(&Transform, &mut MeshMaterial3d<StandardMaterial>), With<Tree>>,
 ) {
     let Some(mats) = mats else { return };
-    let r = robot.translation;
+    let outside = |r: &&Transform| r.translation.x > EXIT_X - 3.0;
+    let c = cam.translation;
     for (tf, mut mat) in &mut trees {
-        let (dx, dz) = (tf.translation.x - r.x, tf.translation.z - r.z);
         // the camera looks down from the +z side, so only trees a little way
-        // in front of the robot (towards the camera) can cover it
+        // in front of a robot (towards the camera) can cover it
+        let covering = robots.iter().filter(outside).any(|r| {
+            let (dx, dz) = (tf.translation.x - r.translation.x, tf.translation.z - r.translation.z);
+            dz > 0.8 && dz < 11.0 && dx.abs() < 1.6 + 0.16 * dz
+        });
         // ...and so can trees right in front of the lens, which fill the screen
-        let covering = dz > 0.8 && dz < 11.0 && dx.abs() < 1.6 + 0.16 * dz;
-        let looming = dz >= 11.0 && dz < 19.0 && dx.abs() < 6.5;
-        let blocking = r.x > EXIT_X - 3.0 && (covering || looming);
+        let (dx, dz) = (tf.translation.x - c.x, tf.translation.z - c.z);
+        let looming = dz > -5.5 && dz < 2.5 && dx.abs() < 6.5 && c.y < 12.0 && robots.iter().any(|r| outside(&r));
+        let blocking = covering || looming;
         let want = if blocking { &mats.ghost } else { &mats.solid };
         if mat.0 != *want {
             mat.0 = want.clone();
@@ -476,17 +481,14 @@ pub fn pond_ripples(
     mut commands: Commands,
     meshes: Option<Res<RippleMeshes>>,
     mut materials: ResMut<Assets<StandardMaterial>>,
-    robot: Single<(&crate::robot::Robot, &Transform), Without<Ripple>>,
+    robots: Query<(Entity, &crate::robot::Robot, &Transform), Without<Ripple>>,
     mut ripples: Query<(Entity, &mut Ripple, &mut Transform)>,
-    mut was_in: Local<bool>,
-    mut until_next: Local<f32>,
+    // per robot: was it in the pond last frame, and time until its next ring
+    mut state: Local<bevy::platform::collections::HashMap<Entity, (bool, f32)>>,
 ) {
     let Some(meshes) = meshes else { return };
     let dt = time.delta_secs().min(0.05);
-    let (robot, rtf) = *robot;
-    let p = Vec2::new(rtf.translation.x, rtf.translation.z);
-    let speed = robot.velocity.length();
-    let wet = in_pond(p, robot.y);
+    state.retain(|e, _| robots.contains(*e));
 
     let mut spawn = |commands: &mut Commands, at: Vec2, radius: (f32, f32), life: f32, velocity: Option<Vec3>| {
         let material = materials.add(StandardMaterial {
@@ -507,6 +509,11 @@ pub fn pond_ripples(
         ));
     };
 
+    for (entity, robot, rtf) in &robots {
+    let (was_in, until_next) = state.entry(entity).or_insert((false, 0.0));
+    let p = Vec2::new(rtf.translation.x, rtf.translation.z);
+    let speed = robot.velocity.length();
+    let wet = in_pond(p, robot.y);
     if wet {
         if !*was_in {
             // splash: two quick rings and a spray of droplets
@@ -534,6 +541,7 @@ pub fn pond_ripples(
         }
     }
     *was_in = wet;
+    }
 
     for (e, mut r, mut tf) in &mut ripples {
         r.age += dt;
