@@ -5,6 +5,7 @@
 
 mod build;
 mod delivery;
+mod depot;
 mod outdoor;
 mod players;
 mod robot;
@@ -34,7 +35,7 @@ fn main() {
             }),
             ..default()
         }))
-        .add_plugins((textures::TexturesPlugin, scene::ScenePlugin, robot::RobotPlugin, players::PlayersPlugin, delivery::DeliveryPlugin))
+        .add_plugins((textures::TexturesPlugin, scene::ScenePlugin, robot::RobotPlugin, players::PlayersPlugin, delivery::DeliveryPlugin, depot::DepotPlugin))
         .add_systems(Startup, (setup_camera, setup_ui))
         .add_systems(PreUpdate, autopilot.after(bevy::input::InputSystems))
         .add_systems(Update, (follow_camera, auto_screenshot))
@@ -77,7 +78,7 @@ fn setup_camera(mut commands: Commands) {
 
 fn setup_ui(mut commands: Commands) {
     commands.spawn((
-        Text::new(players::HINT_SOLO),
+        Text::new(players::hint_text(&players::Seats::default())),
         players::HintText,
         TextFont {
             font_size: FontSize::Px(16.0),
@@ -175,41 +176,54 @@ fn auto_screenshot(
 
 /// `WAREHOUSE_AUTOPILOT` presses keys on a frame schedule so the robot drives by
 /// itself (handy for testing). Format: `frame:+Key,frame:-Key,...`, e.g.
-/// `10:+D,50:+W,80:-D,90:+Space`. Keys: W A S D Space Shift R N 1 2 3, and for
-/// player two Up Down Left Right RShift Enter Backspace.
+/// `10:+D,50:+W,80:-D,90:+Space`. Keys: W A S D Space Shift R N 1 2 3 4, for
+/// player two Up Down Left Right RShift Enter Backspace, and for player three
+/// I J K L U O P.
 /// `WAREHOUSE_AUTOPILOT=1` runs a short default route.
 /// `WAREHOUSE_GOTO="x,z;x,z;..."` instead steers player one through a list of
-/// waypoints, and `WAREHOUSE_GOTO2` does the same for player two on the arrow
-/// keys (add `WAREHOUSE_GOTO_BOOST=1` to hold boost).
+/// waypoints, and `WAREHOUSE_GOTO2`, `3` and `4` do the same for the other
+/// players (add `WAREHOUSE_GOTO_BOOST=1` to hold boost). A waypoint can be
+/// followed by `@seconds` to wait there, e.g. `10.4,-2.9@2`.
 fn autopilot(
     mut keys: ResMut<ButtonInput<KeyCode>>,
     mut frame: Local<u32>,
-    mut waypoint: Local<[usize; 2]>,
+    mut waypoint: Local<[usize; 4]>,
+    mut waited: Local<[f32; 4]>,
+    time: Res<Time>,
     robot: Query<(&players::Player, &Robot, &Transform)>,
 ) {
     *frame += 1;
     let routes = [
         ("WAREHOUSE_GOTO", [KeyCode::KeyA, KeyCode::KeyD, KeyCode::KeyW, KeyCode::ShiftLeft]),
         ("WAREHOUSE_GOTO2", [KeyCode::ArrowLeft, KeyCode::ArrowRight, KeyCode::ArrowUp, KeyCode::Enter]),
+        ("WAREHOUSE_GOTO3", [KeyCode::KeyJ, KeyCode::KeyL, KeyCode::KeyI, KeyCode::KeyO]),
+        ("WAREHOUSE_GOTO4", [KeyCode::Numpad4, KeyCode::Numpad6, KeyCode::Numpad8, KeyCode::NumpadAdd]),
     ];
     for (id, (var, [key_left, key_right, key_go, key_boost])) in routes.into_iter().enumerate() {
         let Ok(route) = std::env::var(var) else { continue };
-        let points: Vec<Vec2> = route
+        let points: Vec<(Vec2, f32)> = route
             .split(';')
             .filter_map(|p| {
+                let (p, wait) = p.split_once('@').unwrap_or((p, "0"));
                 let (x, z) = p.split_once(',')?;
-                Some(Vec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?))
+                Some((Vec2::new(x.trim().parse().ok()?, z.trim().parse().ok()?), wait.trim().parse().ok()?))
             })
             .collect();
         let Some((_, r, tf)) = robot.iter().find(|(p, ..)| p.id as usize == id) else { continue };
         let waypoint = &mut waypoint[id];
         let p = Vec2::new(tf.translation.x, tf.translation.z);
-        while *waypoint < points.len() && p.distance(points[*waypoint]) < 0.8 {
+        while *waypoint < points.len() && p.distance(points[*waypoint].0) < 0.8 {
+            // reached: wait here if asked to, then move on
+            waited[id] += time.delta_secs().min(0.05);
+            if waited[id] < points[*waypoint].1 {
+                break;
+            }
+            waited[id] = 0.0;
             *waypoint += 1;
         }
         // steer toward the waypoint, and drive once roughly facing it
         let (mut left, mut right, mut go) = (false, false, false);
-        if let Some(w) = points.get(*waypoint) {
+        if let Some((w, _)) = points.get(*waypoint).filter(|(w, _)| p.distance(*w) >= 0.8) {
             let d = *w - p;
             let turn = (d.x.atan2(d.y) - r.yaw + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU)
                 - std::f32::consts::PI;
@@ -261,6 +275,14 @@ fn autopilot(
             "1" => KeyCode::Digit1,
             "2" => KeyCode::Digit2,
             "3" => KeyCode::Digit3,
+            "4" => KeyCode::Digit4,
+            "I" => KeyCode::KeyI,
+            "J" => KeyCode::KeyJ,
+            "K" => KeyCode::KeyK,
+            "L" => KeyCode::KeyL,
+            "U" => KeyCode::KeyU,
+            "O" => KeyCode::KeyO,
+            "P" => KeyCode::KeyP,
             "Up" => KeyCode::ArrowUp,
             "Down" => KeyCode::ArrowDown,
             "Left" => KeyCode::ArrowLeft,

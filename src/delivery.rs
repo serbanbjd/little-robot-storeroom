@@ -83,10 +83,13 @@ const SHELF: Vec3 = Vec3::new(21.93, PLATFORM_H + 1.2, -1.5);
 
 /// `WAREHOUSE_TIME_LIMIT=n` overrides every run's time limit, for testing.
 fn time_limit(level: &Level) -> f32 {
+    time_limit_override().unwrap_or(level.limit)
+}
+
+/// `WAREHOUSE_TIME_LIMIT=n`, if set.
+pub fn time_limit_override() -> Option<f32> {
     static LIMIT: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
-    LIMIT
-        .get_or_init(|| std::env::var("WAREHOUSE_TIME_LIMIT").ok().and_then(|v| v.parse().ok()))
-        .unwrap_or(level.limit)
+    *LIMIT.get_or_init(|| std::env::var("WAREHOUSE_TIME_LIMIT").ok().and_then(|v| v.parse().ok()))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -97,6 +100,8 @@ pub enum Phase {
     OutOfTime,
     /// No run in progress: just driving around.
     Roam,
+    /// The Rush Hour Depot shift (see `depot.rs`) is on instead of a run.
+    Depot,
 }
 
 #[derive(Resource)]
@@ -116,6 +121,8 @@ pub struct Run {
     pub carrier: Option<Entity>,
     /// A short pause after a pass, so the parcel doesn't ping-pong.
     pass_cooldown: f32,
+    /// Goes up by one each time a depot shift is (re)started.
+    pub depot_starts: u32,
 }
 
 impl Default for Run {
@@ -129,6 +136,7 @@ impl Default for Run {
             since_change: 0.0,
             carrier: None,
             pass_cooldown: 0.0,
+            depot_starts: 0,
         }
     }
 }
@@ -167,6 +175,9 @@ struct PadRing {
 struct Pad {
     drop: bool,
 }
+/// The two cards along the top that belong to the delivery runs.
+#[derive(Component)]
+struct RunCard;
 #[derive(Component)]
 struct TitleText;
 #[derive(Component)]
@@ -293,7 +304,7 @@ fn parcel_on_pad(p: Vec2, h: f32) -> Transform {
 
 // ---------------------------------------------------------------- HUD
 
-fn card() -> (Node, BackgroundColor) {
+pub fn card() -> (Node, BackgroundColor) {
     (
         Node {
             position_type: PositionType::Absolute,
@@ -307,7 +318,7 @@ fn card() -> (Node, BackgroundColor) {
     )
 }
 
-fn text(s: &str, size: f32, color: Color) -> (Text, TextFont, TextColor) {
+pub fn text(s: &str, size: f32, color: Color) -> (Text, TextFont, TextColor) {
     (
         Text::new(s),
         TextFont {
@@ -318,16 +329,16 @@ fn text(s: &str, size: f32, color: Color) -> (Text, TextFont, TextColor) {
     )
 }
 
-const YELLOW: Color = Color::srgb(0.98, 0.80, 0.25);
-const WHITE: Color = Color::srgb(0.95, 0.96, 0.98);
-const DIM: Color = Color::srgba(0.85, 0.88, 0.92, 0.7);
+pub const YELLOW: Color = Color::srgb(0.98, 0.80, 0.25);
+pub const WHITE: Color = Color::srgb(0.95, 0.96, 0.98);
+pub const DIM: Color = Color::srgba(0.85, 0.88, 0.92, 0.7);
 
 fn spawn_hud(mut commands: Commands) {
     // objective, top left
     let (mut node, bg) = card();
     node.top = px(16);
     node.left = px(16);
-    commands.spawn((node, bg)).with_children(|c| {
+    commands.spawn((node, bg, RunCard)).with_children(|c| {
         c.spawn((text("", 15.0, YELLOW), TitleText));
         c.spawn((text("", 24.0, WHITE), ObjectiveText));
     });
@@ -337,7 +348,7 @@ fn spawn_hud(mut commands: Commands) {
     node.top = px(16);
     node.right = px(16);
     node.align_items = AlignItems::FlexEnd;
-    commands.spawn((node, bg)).with_children(|c| {
+    commands.spawn((node, bg, RunCard)).with_children(|c| {
         c.spawn((text("TIME LEFT", 15.0, YELLOW), ClockLabel));
         c.spawn((text("", 34.0, WHITE), TimerText));
         c.spawn((text("", 15.0, DIM), BestText));
@@ -373,7 +384,7 @@ fn spawn_hud(mut commands: Commands) {
         });
 }
 
-fn fmt_time(s: f32) -> String {
+pub fn fmt_time(s: f32) -> String {
     let s = s.max(0.0);
     format!("{}:{:04.1}", (s / 60.0) as u32, s % 60.0)
 }
@@ -386,7 +397,15 @@ fn update_hud(
         AnyOf<(&TitleText, &ObjectiveText, &ClockLabel, &TimerText, &BestText, &EndTitle, &EndStars, &EndDetail, &EndHint)>,
     )>,
     mut end: Single<&mut Visibility, With<EndCard>>,
+    mut cards: Query<&mut Visibility, (With<RunCard>, Without<EndCard>)>,
 ) {
+    // the depot shift brings its own HUD
+    let shown = if run.phase == Phase::Depot { Visibility::Hidden } else { Visibility::Inherited };
+    for mut vis in &mut cards {
+        if *vis != shown {
+            *vis = shown;
+        }
+    }
     let level = run.lvl();
     let roam = run.phase == Phase::Roam;
     let won = run.phase == Phase::Delivered;
@@ -407,7 +426,7 @@ fn update_hud(
                 Phase::Carry => level.carry,
                 Phase::Delivered => "Delivered!",
                 Phase::OutOfTime => "The parcel is late...",
-                Phase::Roam => "No clock. Go wherever you like",
+                Phase::Roam | Phase::Depot => "No clock. Go wherever you like",
             }
             .into()
         } else if clock_label.is_some() {
@@ -618,7 +637,7 @@ fn animate_markers(
             Phase::Fetch => !ring.drop,
             Phase::Carry => ring.drop,
             Phase::Delivered => ring.drop,
-            Phase::OutOfTime | Phase::Roam => false,
+            Phase::OutOfTime | Phase::Roam | Phase::Depot => false,
         };
         let s = if active { 1.0 + 0.06 * (t * 4.0).sin() } else { 1.0 };
         tf.scale = Vec3::new(s, 0.25, s);
@@ -632,7 +651,8 @@ fn animate_markers(
 }
 
 /// R restarts the current run, N moves on after a delivery, 1 and 2 pick a
-/// run, 3 switches to free roam. `WAREHOUSE_RUN=2` (or 3) starts there.
+/// run, 3 switches to free roam and 4 starts a Rush Hour Depot shift, which is
+/// also where the game opens. `WAREHOUSE_RUN=2` (or 1, 3) starts there instead.
 fn switch_run(
     keys: Res<ButtonInput<KeyCode>>,
     mut commands: Commands,
@@ -652,10 +672,18 @@ fn switch_run(
     // (on the third frame, so a `WAREHOUSE_PLAYERS=2` robot is there to line up too)
     *frames += 1;
     if *frames == 3 {
-        choice = std::env::var("WAREHOUSE_RUN").ok().and_then(|v| v.parse::<usize>().ok()).map(|n| n - 1);
+        // the game opens on the depot shift
+        choice = Some(match std::env::var("WAREHOUSE_RUN").ok().and_then(|v| v.parse::<usize>().ok()) {
+            Some(n) => n.max(1) - 1,
+            None => count + 1,
+        });
     }
     if keys.just_pressed(KeyCode::KeyR) {
-        choice = Some(if run.phase == Phase::Roam { count } else { run.level });
+        choice = Some(match run.phase {
+            Phase::Roam => count,
+            Phase::Depot => count + 1,
+            _ => run.level,
+        });
     } else if keys.just_pressed(KeyCode::KeyN) && run.phase == Phase::Delivered {
         choice = Some(run.level + 1);
     } else if keys.just_pressed(KeyCode::Digit1) {
@@ -664,6 +692,8 @@ fn switch_run(
         choice = Some(1);
     } else if keys.just_pressed(KeyCode::Digit3) {
         choice = Some(count);
+    } else if keys.just_pressed(KeyCode::Digit4) {
+        choice = Some(count + 1);
     }
     let Some(choice) = choice else { return };
 
@@ -676,7 +706,22 @@ fn switch_run(
         }
     }
     let best = run.best;
+    let depot_starts = run.depot_starts;
 
+    if choice > count {
+        // Rush Hour Depot: everyone lines up in the storeroom, the parcel and
+        // its pads are put away, and `depot.rs` takes it from there.
+        for (player, mut r, mut rtf) in &mut robots {
+            r.reset(&mut rtf, start.for_player(player.id, &obstacles));
+        }
+        *pvis = Visibility::Hidden;
+        for (_, _, mut vis) in &mut pads {
+            *vis = Visibility::Hidden;
+        }
+        *run = Run { level: run.level, phase: Phase::Depot, best, depot_starts: depot_starts + 1, ..default() };
+        info!("depot shift started");
+        return;
+    }
     if choice >= count {
         // Free roam: stay where you are, unless asked to restart, which
         // puts the robot just outside the loading-bay door.
@@ -694,7 +739,7 @@ fn switch_run(
         for (_, _, mut vis) in &mut pads {
             *vis = Visibility::Hidden;
         }
-        *run = Run { level: run.level, phase: Phase::Roam, best, ..default() };
+        *run = Run { level: run.level, phase: Phase::Roam, best, depot_starts, ..default() };
         info!("free roam");
         return;
     }
@@ -715,6 +760,6 @@ fn switch_run(
         tf.translation = Vec3::new(p.x, h, p.y);
         *vis = Visibility::Inherited;
     }
-    *run = Run { level: choice, best, ..default() };
+    *run = Run { level: choice, best, depot_starts, ..default() };
     info!("delivery run {} started", choice + 1);
 }
