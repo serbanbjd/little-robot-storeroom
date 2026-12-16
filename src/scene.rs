@@ -497,6 +497,7 @@ fn setup_room(
 
     crate::room2::build(&mut b);
     crate::outdoor::build(&mut b);
+    crate::depot::build(&mut b);
 
     let obstacles = Obstacles(std::mem::take(&mut b.obstacles));
     let ground = Ground(std::mem::take(&mut b.ground));

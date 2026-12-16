@@ -1,6 +1,7 @@
 # Little Robot, Big Storeroom
 
-A small [Bevy](https://bevy.org) 0.20 demo: drive a little cardboard robot around a
+A small [Bevy](https://bevy.org) 0.20 co-op game for one to four players on one
+screen: little cardboard robots run a depot against the clock. Drive around a
 stylised, cut-away storage room, then through a doorway into a loading bay with a
 ramp, a raised platform to fall off, and crates to jump onto. A big door in the
 loading bay leads outside to a small open world: a fenced yard of rolling hills,
@@ -13,7 +14,51 @@ scene is built from primitive meshes in code. There are no external assets.
 
 ![Out in the yard](docs/yard.png)
 
-## The game: delivery runs
+## The game: Rush Hour Depot
+
+The game opens on a three-minute co-op shift for one to four robots (key 4 starts
+it again from anywhere). Orders come in at the blue depot mailbox just outside the
+loading-bay door, and each one shows up as a ticket along the top of the screen
+with its own patience bar.
+
+![The start of a shift](docs/depot-start.png)
+
+Most orders are for a product made of two parts:
+
+| Product | Parts |
+| --- | --- |
+| Lamp | bulb + battery |
+| Fan | gear + battery |
+| Projector | gear + bulb |
+
+1. **Fetch the parts.** Three dispensers in the storeroom hand out gears (blue),
+   batteries (green) and bulbs (yellow). Drive onto a pad and the part hops onto
+   your back. A robot carries one thing at a time; driving onto another dispenser
+   swaps the part you hold.
+2. **Build at the bench.** Drop the parts on the white pad in front of the
+   workbench in the loading bay. Once both parts of an order are there, the bench
+   puts the product together. A robot with nothing on its back picks it up.
+   The bench turns away parts that no open order needs.
+3. **Mail it.** Carry the product out of the door to the orange pad by the mailbox.
+
+![A lamp on its way to the mailbox](docs/depot-order.png)
+
+**Heavy crates.** Later in the shift a heavy crate is sometimes left on the purple
+pad in the yard. It has to go to the bay marked in purple on the loading-bay floor.
+A robot that touches the crate takes hold of it. Alone it can only drag the crate
+slowly; while a second robot stays close, the two lift it and carry it at full speed.
+
+![Two robots carrying a heavy crate](docs/depot-crate.png)
+
+Shipped orders score 100 points (150 for a crate) plus up to 50 for speed. An order
+that runs out of patience is cancelled and counts as missed. Orders come faster as
+the day goes on, and more players get more orders at once with less time for each.
+Nothing is picked up or put down with a button: it all happens by driving onto pads.
+The clock starts when a robot first moves, and R starts a new shift.
+
+## Delivery runs
+
+The two original timed runs are still there.
 
 **Run 1 (key 1).** Grab the parcel from the glowing pad in the storeroom, carry it
 through the doorway and up the ramp, and drop it on the pad on the loading-bay
@@ -33,25 +78,28 @@ The clock starts when you first move. Press R at any time to start the run over,
 and N after a delivery to move on to the next one. Best times are kept while the
 game is open.
 
-## Two players
+## Up to four players
 
-A second player can drop in at any time, on the same screen:
+More players can drop in at any time, on the same screen, and take the next free
+robot (blue, green, then pink):
 
-- **Enter** joins on the arrow keys (two players on one keyboard).
+- **Enter** joins on the arrow keys.
+- **O** joins on the I J K L keys.
+- **+ on the number pad** joins on the number pad.
 - **Start** on a controller joins with that controller.
 
-Player two's robot is blue and lands beside player one. Backspace (or Select on
-the controller) takes player two out again.
+A new robot lands beside player one. Backspace, P, number pad - or Select on the
+controller takes that player out again.
 
-The delivery runs become co-op. There is one parcel and one clock: either robot
-can grab the parcel and either can deliver it. Bump into the robot carrying the
-parcel and it hops across to you, so you can run it as a relay (one robot waits at
-the top of the ramp, or out in the yard). The robots are solid to each other.
+Everything is shared: one shift, one score. In the delivery runs there is one
+parcel and one clock: any robot can grab the parcel and any robot can deliver it.
+Bump into the robot carrying the parcel and it hops across to you, so you can run
+it as a relay. The robots are solid to each other.
 
 ![Two robots in the storeroom](docs/coop.png)
 
 Everyone shares one camera. It looks at the middle of the robots and pulls back
-as far as it needs to keep both in view.
+as far as it needs to keep them all in view.
 
 ## The yard
 
@@ -85,25 +133,26 @@ On Linux you may need the usual Bevy system packages, e.g. on Ubuntu:
 
 ## Controls
 
-| Action | Player 1 | Player 2, keyboard | Controller |
-| --- | --- | --- | --- |
-| Drive forward | W | Up | Right trigger, or stick / d-pad up |
-| Reverse | S | Down | Left trigger, or stick / d-pad down |
-| Steer (also turns on the spot; flips in reverse, like a car) | A D | Left Right | Left stick or d-pad |
-| Jump | Space | Right Shift | A (bottom button) |
-| Boost | Left Shift | Enter | X (left button) or a bumper |
-| Toggle headlights | F | / | Y (top button) |
-| Join / leave | | Enter / Backspace | Start / Select |
+| Action | Player 1 | Arrow keys | I J K L | Number pad | Controller |
+| --- | --- | --- | --- | --- | --- |
+| Drive forward | W | Up | I | 8 | Right trigger, or stick / d-pad up |
+| Reverse | S | Down | K | 5 | Left trigger, or stick / d-pad down |
+| Steer (also turns on the spot; flips in reverse, like a car) | A D | Left Right | J L | 4 6 | Left stick or d-pad |
+| Jump | Space | Right Shift | U | 0 | A (bottom button) |
+| Boost | Left Shift | Enter | O | + | X (left button) or a bumper |
+| Toggle headlights | F | / | Y | . | Y (top button) |
+| Join / leave | | Enter / Backspace | O / P | + / - | Start / Select |
 
 While playing alone, player one can also use the arrow keys (Right Shift jumps)
 or a controller.
 
 | Key | Action |
 | --- | --- |
-| R | Restart the run |
+| R | Restart the shift or the run |
 | N | Next run (after a delivery) |
 | 1 / 2 | Start delivery run 1 / 2 |
 | 3 | Free roam |
+| 4 | Rush Hour Depot |
 
 Drive into the screws, push pins and binder clip to shove them around. Head through
 the doorway on the right wall to reach the loading bay: drive up the ramp, roll off
@@ -137,7 +186,8 @@ lands.
 - `src/scene.rs`: the first room, props and lighting
 - `src/room2.rs`: the loading bay (ramp, platform, crates)
 - `src/outdoor.rs`: the yard (terrain, paths, pond, trees, rocks, fence, the door outside)
-- `src/delivery.rs`: the delivery runs and free roam (parcel, pads, clock, HUD, win and restart)
+- `src/depot.rs`: Rush Hour Depot (orders, dispensers, the workbench, the depot mailbox, heavy crates, its HUD)
+- `src/delivery.rs`: the delivery runs and free roam (parcel, pads, clock, HUD, win and restart), and switching between modes
 - `src/players.rs`: who is playing: joining and leaving, and turning keys and controllers
   into each player's `PlayerInput` (the only thing the driving code reads, which is
   what online play would send over the network later)
@@ -154,11 +204,18 @@ lands.
   `5:+W,40:+D,60:-D,140:+Space` (`=1` runs a short default route).
   Add `WAREHOUSE_TRACE=1` to log the robot's position every frame.
 - `WAREHOUSE_GOTO="x,z;x,z;..."` drives through a list of waypoints instead
-  (`WAREHOUSE_GOTO_BOOST=1` holds Shift), e.g. run 2 end to end:
+  (`WAREHOUSE_GOTO_BOOST=1` holds boost), e.g. run 2 end to end:
   `WAREHOUSE_RUN=2 WAREHOUSE_GOTO="19.6,2.6;30,2.6;38,4;48,0;58,-6;68,-10;78,-13;84,-13.7"`.
-- `WAREHOUSE_PLAYERS=2` starts with player two in the game on the arrow keys.
-  `WAREHOUSE_GOTO2` is `WAREHOUSE_GOTO` for player two, and the autopilot also knows
-  the keys `Up Down Left Right RShift Enter Backspace`. A relay on run 2:
+- `WAREHOUSE_PLAYERS=n` (2 to 4) starts with that many robots, on the arrow keys,
+  I J K L and the number pad. `WAREHOUSE_GOTO2`, `WAREHOUSE_GOTO3` and
+  `WAREHOUSE_GOTO4` are `WAREHOUSE_GOTO` for those players, and the autopilot also
+  knows the keys `Up Down Left Right RShift Enter Backspace` and `I J K L U O P`.
+  A waypoint can end in `@seconds` to wait there, e.g. `10.4,-2.9@2.5`.
+- `WAREHOUSE_RUN=1` starts on delivery run 1 instead of the depot (`2` for run 2,
+  `3` for free roam). A relay on run 2:
   `WAREHOUSE_PLAYERS=2 WAREHOUSE_RUN=2 WAREHOUSE_GOTO="19.6,2.6" WAREHOUSE_GOTO2="19.6,2.6;30,2.6;38,4;48,0;58,-6;68,-10;78,-13;84,-13.7"`.
-- `WAREHOUSE_RUN=2` starts on delivery run 2 (`3` for free roam).
-- `WAREHOUSE_TIME_LIMIT=n` changes the delivery time limit (seconds).
+- `WAREHOUSE_TIME_LIMIT=n` changes the delivery time limit and the length of a
+  depot shift (seconds).
+- `WAREHOUSE_ORDERS="lamp,heavy,fan,projector"` sets the first depot orders, and
+  `WAREHOUSE_ORDER_EVERY=n` the seconds between them. One lamp order, solo, end to end:
+  `WAREHOUSE_ORDERS=lamp WAREHOUSE_GOTO="1.5,3.4;5.1,3.3;8.3,1.7;9.5,1.7;10.4,-2.9;9.5,1.7;7,1.7;5.6,-0.6;0.5,-1.2;-2,-3.3;0.5,-1.2;5.6,-0.6;7,1.7;9.5,1.7;10.4,-2.9@2.5;12,0.5;21,2.6;24,2.6;27.6,2.6"`.

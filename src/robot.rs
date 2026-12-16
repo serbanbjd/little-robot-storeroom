@@ -42,6 +42,8 @@ pub struct Robot {
     pub y: f32,
     pub vy: f32,
     pub grounded: bool,
+    /// How much something heavy in tow slows the robot: 0 not at all, 1 to a stop.
+    pub drag: f32,
     air_time: f32,
     /// Body tilt (slope / tumble), applied on top of the yaw.
     tilt: Quat,
@@ -67,7 +69,7 @@ pub struct StartPos {
 pub struct InputLock(pub bool);
 
 impl StartPos {
-    /// Where player `id` lines up: player two starts beside player one.
+    /// Where player `id` lines up: in a row, to the right of player one.
     pub fn for_player(self, id: u8, obstacles: &Obstacles) -> StartPos {
         let right = Vec2::new(self.yaw.cos(), -self.yaw.sin());
         let pos = resolve(self.pos + right * 1.3 * id as f32, RADIUS, &obstacles.0);
@@ -137,12 +139,15 @@ fn spawn_first_robot(
 }
 
 /// Build a robot for `player` at (x, z) = `pos`, `y` above the floor. Player
-/// one is plain cardboard; player two is painted blue so you can tell them apart.
+/// one is plain cardboard; the others are painted blue, green and pink so you
+/// can tell them apart.
 pub fn spawn_robot(b: &mut Builder, player: Player, pos: Vec2, y: f32, yaw: f32) -> Entity {
     let t = b.tex.clone();
     let (body, trim) = match player.id {
         0 => (Color::srgb(0.92, 0.73, 0.50), Color::srgb(0.66, 0.50, 0.32)),
-        _ => (Color::srgb(0.42, 0.68, 0.95), Color::srgb(0.22, 0.40, 0.66)),
+        1 => (Color::srgb(0.42, 0.68, 0.95), Color::srgb(0.22, 0.40, 0.66)),
+        2 => (Color::srgb(0.50, 0.86, 0.56), Color::srgb(0.24, 0.52, 0.32)),
+        _ => (Color::srgb(0.96, 0.52, 0.62), Color::srgb(0.66, 0.26, 0.36)),
     };
     let tan = b.textured(body, &t.cardboard, Vec2::ONE, 0.85, 0.0);
     let seam = b.mat(trim, 0.9, 0.0);
@@ -259,7 +264,7 @@ pub fn drive(
         // outdoors, hills and paths change the top speed
         let terrain = if r.grounded { outdoor::speed_factor(cur, dir) } else { 1.0 };
         // a half-pressed trigger reverses slowly, so cap rather than scale
-        let top = MAX_SPEED * boost * terrain;
+        let top = MAX_SPEED * boost * terrain * (1.0 - r.drag);
         let target = if throttle < 0.0 { dir.clamp_length_max(REVERSE) * top } else { dir * top };
         let dv = target - r.velocity;
         let step = ACCEL * control * dt;
